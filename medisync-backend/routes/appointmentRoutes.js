@@ -1,29 +1,31 @@
-const express = require('express');
-const router = express.Router();
+const express = require('express')
+const router = express.Router()
 const {
   bookAppointment,
   getMyAppointments,
-  getMyMeetings,
-  getOnlineRequests,
+  getDoctorAppointments,
   approveAppointment,
   rejectAppointment,
+  rescheduleAppointment,
   cancelAppointment,
+  getMyMeetings,
   getAppointmentById,
-} = require('../controllers/appointmentController');
-const { protect } = require('../middleware/authMiddleware');
+} = require('../controllers/appointmentController')
+const { protect } = require('../middleware/authMiddleware')
 
 // Patient routes
-router.post('/', protect, bookAppointment);
-router.get('/my', protect, getMyAppointments);
-router.get('/meetings', protect, getMyMeetings);
-router.put('/:id/cancel', protect, cancelAppointment);
+router.post('/', protect, bookAppointment)
+router.get('/my', protect, getMyAppointments)
+router.get('/meetings', protect, getMyMeetings)
+router.put('/:id/cancel', protect, cancelAppointment)
 
 // Doctor routes
-router.get('/online-requests', protect, getOnlineRequests);
-router.put('/:id/approve', protect, approveAppointment);
-router.put('/:id/reject', protect, rejectAppointment);
+router.get('/doctor', protect, getDoctorAppointments)
+router.put('/:id/approve', protect, approveAppointment)
+router.put('/:id/reject', protect, rejectAppointment)
+router.put('/:id/reschedule', protect, rescheduleAppointment)
 
 // Single appointment
-router.get('/:id', protect, getAppointmentById);
+router.get('/:id', protect, getAppointmentById)
 
-module.exports = router;
+module.exports = router

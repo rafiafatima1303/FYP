@@ -15,6 +15,7 @@ import BookAppointmentPage from './pages/BookAppointmentPage'
 import DashboardPage from './pages/DashboardPage'
 import NotFoundPage from './pages/NotFoundPage'
 import ProtectedRoute from './components/ProtectedRoute'
+import DoctorDashboardPage from './pages/DoctorDashboardPage'
 
 export default function App() {
   return (

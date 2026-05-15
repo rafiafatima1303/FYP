@@ -1,15 +1,5 @@
 import React, { createContext, useContext, useState, useCallback } from 'react'
 import { authService } from '../services/api'
-import toast from 'react-hot-toast'
-
-// In login function after success:
-toast.success('Welcome back! 👋')
-
-// In register function after success:
-toast.success('Account created successfully! 🎉')
-
-// On error:
-toast.error(message)
 
 const AuthContext = createContext(null)
 
@@ -51,7 +41,7 @@ export function AuthProvider({ children }) {
     setError(null)
     try {
       const res = await authService.register({
-        name: `${formData.firstName} ${formData.lastName}`,
+        name: formData.firstName + ' ' + formData.lastName,
         email: formData.email,
         password: formData.password,
         phone: formData.phone || '',

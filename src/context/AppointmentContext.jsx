@@ -1,14 +1,5 @@
 import React, { createContext, useContext, useState, useCallback } from 'react'
 import { appointmentService } from '../services/api'
-import toast from 'react-hot-toast'
-// In bookAppointment after success:
-toast.success('Appointment booked successfully! 🏥')
-
-// On error:
-toast.error('Booking failed. Please try again.')
-
-// In cancelAppointment:
-toast.success('Appointment cancelled.')
 
 const AppointmentContext = createContext(null)
 
@@ -16,7 +7,6 @@ export function AppointmentProvider({ children }) {
   const [appointments, setAppointments] = useState([])
   const [loading, setLoading] = useState(false)
 
-  // Fetch appointments from backend
   const fetchAppointments = useCallback(async () => {
     setLoading(true)
     try {
@@ -34,7 +24,9 @@ export function AppointmentProvider({ children }) {
     try {
       const res = await appointmentService.book(appointmentData)
       const newAppointment = res.data.appointment
-      setAppointments(prev => [newAppointment, ...prev])
+      setAppointments(function(prev) {
+        return [newAppointment, ...prev]
+      })
       return { success: true, appointment: newAppointment }
     } catch (err) {
       const message = err.response?.data?.message || 'Booking failed'
@@ -47,11 +39,14 @@ export function AppointmentProvider({ children }) {
   const cancelAppointment = useCallback(async (appointmentId) => {
     try {
       await appointmentService.cancel(appointmentId)
-      setAppointments(prev =>
-        prev.map(apt =>
-          apt._id === appointmentId ? { ...apt, status: 'cancelled' } : apt
-        )
-      )
+      setAppointments(function(prev) {
+        return prev.map(function(apt) {
+          if (apt._id === appointmentId || apt.id === appointmentId) {
+            return { ...apt, status: 'cancelled' }
+          }
+          return apt
+        })
+      })
     } catch (err) {
       console.error('Cancel failed')
     }
@@ -59,8 +54,11 @@ export function AppointmentProvider({ children }) {
 
   return (
     <AppointmentContext.Provider value={{
-      appointments, loading,
-      fetchAppointments, bookAppointment, cancelAppointment
+      appointments,
+      loading,
+      fetchAppointments,
+      bookAppointment,
+      cancelAppointment,
     }}>
       {children}
     </AppointmentContext.Provider>
