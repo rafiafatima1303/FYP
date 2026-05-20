@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useState, useCallback } from 'react'
+// The curly braces are mandatory to match the 'export const appointmentService' named style
 import { appointmentService } from '../services/api'
 
 const AppointmentContext = createContext(null)
@@ -13,7 +14,7 @@ export function AppointmentProvider({ children }) {
       const res = await appointmentService.getMyAppointments()
       setAppointments(res.data.appointments || [])
     } catch (err) {
-      console.error('Failed to fetch appointments')
+      console.error('Failed to fetch appointments:', err.message)
     } finally {
       setLoading(false)
     }
@@ -24,9 +25,7 @@ export function AppointmentProvider({ children }) {
     try {
       const res = await appointmentService.book(appointmentData)
       const newAppointment = res.data.appointment
-      setAppointments(function(prev) {
-        return [newAppointment, ...prev]
-      })
+      setAppointments((prev) => [newAppointment, ...prev])
       return { success: true, appointment: newAppointment }
     } catch (err) {
       const message = err.response?.data?.message || 'Booking failed'
@@ -39,16 +38,16 @@ export function AppointmentProvider({ children }) {
   const cancelAppointment = useCallback(async (appointmentId) => {
     try {
       await appointmentService.cancel(appointmentId)
-      setAppointments(function(prev) {
-        return prev.map(function(apt) {
+      setAppointments((prev) =>
+        prev.map((apt) => {
           if (apt._id === appointmentId || apt.id === appointmentId) {
             return { ...apt, status: 'cancelled' }
           }
           return apt
         })
-      })
+      )
     } catch (err) {
-      console.error('Cancel failed')
+      console.error('Cancel failed:', err.message)
     }
   }, [])
 

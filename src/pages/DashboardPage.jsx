@@ -1,659 +1,367 @@
-import React, { useState, useEffect } from 'react'
-import { Link } from 'react-router-dom'
-import {
-  Calendar,
-  Clock,
-  CheckCircle2,
-  XCircle,
-  TrendingUp,
-  Bell,
-  Settings,
-  ChevronRight,
-  Plus,
-  Star,
-  Heart,
-  Stethoscope,
-  BarChart3,
-  AlarmClock,
-  Video,
-  MapPin,
-  User,
-} from 'lucide-react'
-import { useAuth } from '../context/AuthContext'
-import { useAppointments } from '../context/AppointmentContext'
-import { dummyUser } from '../data/user'
-import { getRecommendedDoctors } from '../data/doctors'
-import RecommendationCard from '../components/RecommendationCard'
+// src/pages/PatientPortal.jsx
+import React, { useEffect, useState, useCallback } from 'react';
+import { useSocket } from '../context/SocketContext';
+import axios from 'axios';
 
-// ── Helper functions ─────────────────────────────
-function getDoctorName(appointment) {
-  if (appointment.doctorName) return appointment.doctorName
-  if (appointment.doctor && appointment.doctor.name) return appointment.doctor.name
-  return 'Doctor'
+const API =
+  (typeof import.meta !== 'undefined' && import.meta.env?.VITE_API_URL) ||
+  (typeof process !== 'undefined' && process.env?.REACT_APP_API_URL) ||
+  'http://localhost:5000';
+
+function getMediSyncUser() {
+  try {
+    const raw = localStorage.getItem('medisync_user');
+    return raw ? JSON.parse(raw) : null;
+  } catch { return null; }
 }
 
-function getSpecialty(appointment) {
-  if (appointment.specialty) return appointment.specialty
-  if (appointment.doctor && appointment.doctor.specialty) return appointment.doctor.specialty
-  return ''
+function getAuthHeader() {
+  const u = getMediSyncUser();
+  return u?.token ? { Authorization: `Bearer ${u.token}` } : {};
 }
 
-function getHospital(appointment) {
-  if (appointment.hospital) return appointment.hospital
-  if (appointment.doctor && appointment.doctor.hospital) return appointment.doctor.hospital
-  return ''
-}
+const STATUS_META = {
+  pending:   { bg: '#FFF7ED', text: '#C2410C', border: '#FED7AA', label: 'Pending'   },
+  confirmed: { bg: '#F0FDF4', text: '#166534', border: '#BBF7D0', label: 'Confirmed' },
+  cancelled: { bg: '#FFF1F2', text: '#9F1239', border: '#FECDD3', label: 'Cancelled' },
+};
 
-function getDoctorId(appointment) {
-  if (appointment.doctorId) return appointment.doctorId
-  if (appointment.doctor && appointment.doctor._id) return appointment.doctor._id
-  return ''
-}
+// ── Status Change Toast ─────────────────────────────────────────────────────
+function StatusToast({ notification, onDismiss }) {
+  useEffect(() => {
+    const t = setTimeout(onDismiss, 7000);
+    return () => clearTimeout(t);
+  }, [onDismiss]);
 
-function getInitials(name) {
-  if (!name) return 'DR'
-  return name
-    .split(' ')
-    .filter(function (n) { return n.length > 0 })
-    .map(function (n) { return n[0] })
-    .join('')
-    .slice(0, 2)
-    .toUpperCase()
-}
-
-// ── Config objects ───────────────────────────────
-var statusConfig = {
-  upcoming: {
-    label: 'Upcoming',
-    color: 'bg-primary-50 text-primary-600',
-    dot: 'bg-primary-500',
-  },
-  completed: {
-    label: 'Completed',
-    color: 'bg-accent-50 text-accent-600',
-    dot: 'bg-accent-500',
-  },
-  cancelled: {
-    label: 'Cancelled',
-    color: 'bg-red-50 text-red-500',
-    dot: 'bg-red-400',
-  },
-}
-
-var approvalConfig = {
-  pending: {
-    label: 'Pending Approval',
-    color: 'bg-amber-50 text-amber-600',
-  },
-  approved: {
-    label: 'Approved',
-    color: 'bg-accent-50 text-accent-600',
-  },
-  rejected: {
-    label: 'Rejected',
-    color: 'bg-red-50 text-red-500',
-  },
-}
-
-// ── AppointmentRow Component ─────────────────────
-function AppointmentRow(props) {
-  var appointment = props.appointment
-  var onCancel = props.onCancel
-
-  var statusKey = appointment.status || 'upcoming'
-  var status = statusConfig[statusKey] || statusConfig.upcoming
-  var isOnline = appointment.appointmentType === 'online'
-  var approvalKey = appointment.approvalStatus || 'approved'
-  var approval = approvalConfig[approvalKey] || approvalConfig.approved
-  var doctorName = getDoctorName(appointment)
-  var specialty = getSpecialty(appointment)
-  var initials = appointment.initials || getInitials(doctorName)
-  var avatarColor = appointment.avatarColor || 'from-primary-500 to-secondary-500'
-  var aptId = appointment._id || appointment.id
-  var doctorId = getDoctorId(appointment)
+  const isConfirmed = notification.appointment?.status === 'confirmed';
 
   return (
-    <div className="flex items-start sm:items-center gap-4 p-4 bg-white rounded-2xl border border-slate-100 hover:border-primary-100 hover:shadow-card transition-all duration-200">
-      <div
-        className={'w-12 h-12 rounded-xl bg-gradient-to-br ' + avatarColor + ' flex items-center justify-center text-white font-bold font-display text-sm flex-shrink-0'}
-      >
-        {initials}
-      </div>
-
-      <div className="flex-1 min-w-0">
-        <div className="flex flex-wrap items-center gap-2 mb-1">
-          <h4 className="font-semibold text-sm text-brand-text font-display truncate">
-            {doctorName}
-          </h4>
-          <span className={'badge ' + status.color + ' text-xs'}>
-            <span className={'w-1.5 h-1.5 rounded-full ' + status.dot} />
-            {status.label}
-          </span>
-          <span
-            className={
-              'badge text-xs ' +
-              (isOnline ? 'bg-secondary-50 text-secondary-600' : 'bg-slate-100 text-slate-600')
-            }
-          >
-            {isOnline ? 'Online' : 'In-Person'}
-          </span>
-        </div>
-
-        <p className="text-xs text-slate-500 font-body">{specialty}</p>
-
-        <div className="flex items-center gap-3 mt-1.5">
-          <div className="flex items-center gap-1 text-xs text-slate-500 font-body">
-            <Calendar size={11} className="text-primary-400" />
-            {appointment.date}
-          </div>
-          <div className="flex items-center gap-1 text-xs text-slate-500 font-body">
-            <Clock size={11} className="text-primary-400" />
-            {appointment.time}
-          </div>
-        </div>
-
-        {isOnline && appointment.approvalStatus ? (
-          <span className={'mt-1.5 inline-block text-xs font-semibold px-2 py-0.5 rounded-full ' + approval.color}>
-            {approval.label}
-          </span>
-        ) : null}
-      </div>
-
-      <div className="flex items-center gap-2 flex-shrink-0">
-        {isOnline && appointment.approvalStatus === 'approved' && appointment.meetingLink ? (
+    <div style={{ ...styles.toast, background: isConfirmed ? '#052e16' : '#3f1239' }}>
+      <span style={{ fontSize: 22 }}>{isConfirmed ? '✅' : '❌'}</span>
+      <div style={styles.toastBody}>
+        <p style={styles.toastTitle}>{notification.message}</p>
+        {notification.appointment?.meetingLink && (
           <a
-            href={appointment.meetingLink}
+            href={notification.appointment.meetingLink}
             target="_blank"
-            rel="noopener noreferrer"
-            className="flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-white bg-gradient-primary rounded-lg hover:opacity-90 transition-opacity font-body"
+            rel="noreferrer"
+            style={styles.toastLink}
           >
-            <Video size={12} />
-            Join
+            🔗 Join Meeting
           </a>
-        ) : null}
-
-        {appointment.status === 'upcoming' ? (
-          <div className="flex items-center gap-2">
-            <Link
-              to={'/doctors/' + doctorId}
-              className="hidden sm:flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-primary-600 bg-primary-50 rounded-lg hover:bg-primary-100 transition-colors font-body"
-            >
-              View
-              <ChevronRight size={12} />
-            </Link>
-            <button
-              onClick={function () { onCancel(aptId) }}
-              className="px-3 py-1.5 text-xs font-semibold text-slate-500 bg-slate-50 rounded-lg hover:bg-red-50 hover:text-red-500 transition-colors font-body"
-            >
-              Cancel
-            </button>
-          </div>
-        ) : null}
-
-        {appointment.status === 'completed' ? (
-          <Link
-            to={'/doctors/' + doctorId}
-            className="flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-accent-600 bg-accent-50 rounded-lg hover:bg-accent-100 transition-colors font-body"
-          >
-            Rebook
-            <ChevronRight size={12} />
-          </Link>
-        ) : null}
+        )}
+        {notification.appointment?.time && (
+          <p style={styles.toastSub}>
+            {notification.appointment.time} –{' '}
+            {new Date(notification.appointment.date).toLocaleDateString('en-PK', {
+              day: 'numeric', month: 'short',
+            })}
+          </p>
+        )}
       </div>
+      <button onClick={onDismiss} style={styles.toastClose}>✕</button>
     </div>
-  )
+  );
 }
 
-// ── MeetingCard Component ────────────────────────
-function MeetingCard(props) {
-  var appointment = props.appointment
-  var doctorName = getDoctorName(appointment)
-  var specialty = getSpecialty(appointment)
-  var hospital = getHospital(appointment)
-  var initials = appointment.initials || getInitials(doctorName)
-  var avatarColor = appointment.avatarColor || 'from-secondary-500 to-primary-500'
-  var approvalKey = appointment.approvalStatus || 'pending'
-  var approval = approvalConfig[approvalKey] || approvalConfig.pending
+// ── Single Appointment Card ─────────────────────────────────────────────────
+function AppointmentCard({ appt, onCancel, isUpdated }) {
+  const sm = STATUS_META[appt.status] || STATUS_META.pending;
+  const [cancelling, setCancelling] = useState(false);
+
+  const handleCancel = async () => {
+    if (!window.confirm('Cancel this appointment?')) return;
+    setCancelling(true);
+    await onCancel(appt._id);
+    setCancelling(false);
+  };
 
   return (
-    <div className="flex items-center gap-4 p-4 bg-white rounded-2xl border border-slate-100 hover:border-secondary-200 hover:shadow-card transition-all duration-200">
-      <div
-        className={'w-12 h-12 rounded-xl bg-gradient-to-br ' + avatarColor + ' flex items-center justify-center text-white font-bold font-display text-sm flex-shrink-0'}
-      >
-        {initials}
-      </div>
+    <div style={{ ...styles.card, ...(isUpdated ? styles.cardUpdated : {}) }}>
+      {isUpdated && <span style={styles.updatedBadge}>UPDATED</span>}
 
-      <div className="flex-1 min-w-0">
-        <h4 className="font-semibold text-sm text-brand-text font-display truncate">
-          {doctorName}
-        </h4>
-        <p className="text-xs text-slate-500 font-body">{specialty}</p>
-        {hospital !== '' ? (
-          <p className="text-xs text-slate-400 font-body truncate">{hospital}</p>
-        ) : null}
-        <div className="flex items-center gap-3 mt-1">
-          <div className="flex items-center gap-1 text-xs text-slate-500 font-body">
-            <Calendar size={11} className="text-secondary-400" />
-            {appointment.date}
-          </div>
-          <div className="flex items-center gap-1 text-xs text-slate-500 font-body">
-            <Clock size={11} className="text-secondary-400" />
-            {appointment.time}
-          </div>
+      <div style={styles.cardHeader}>
+        <div style={styles.docAvatar}>
+          {appt.doctor?.name?.charAt(0).toUpperCase() || 'D'}
         </div>
-        <span className={'mt-1.5 inline-block text-xs font-semibold px-2 py-0.5 rounded-full ' + approval.color}>
-          {approval.label}
+        <div style={{ flex: 1 }}>
+          <p style={styles.docName}>{appt.doctor?.name || 'Doctor'}</p>
+          <p style={styles.docSpec}>
+            {appt.doctor?.specialty}{appt.doctor?.hospital ? ` · ${appt.doctor.hospital}` : ''}
+          </p>
+        </div>
+        <span style={{
+          ...styles.statusBadge,
+          background: sm.bg,
+          color: sm.text,
+          border: `1px solid ${sm.border}`,
+        }}>
+          {sm.label}
         </span>
       </div>
 
-      {appointment.approvalStatus === 'approved' && appointment.meetingLink ? (
+      <div style={styles.details}>
+        <DetailRow
+          label="Date"
+          value={new Date(appt.date).toLocaleDateString('en-PK', {
+            weekday: 'long', day: 'numeric', month: 'long', year: 'numeric',
+          })}
+        />
+        <DetailRow label="Time"   value={appt.time} />
+        <DetailRow label="Type"   value={appt.type} />
+        {appt.reason && <DetailRow label="Reason" value={appt.reason} />}
+      </div>
+
+      {/* ── Meeting Link (confirmed + link present) ── */}
+      {appt.status === 'confirmed' && appt.meetingLink && (
         <a
-          href={appointment.meetingLink}
+          href={appt.meetingLink}
           target="_blank"
-          rel="noopener noreferrer"
-          className="flex-shrink-0 flex items-center gap-1.5 px-4 py-2 bg-gradient-primary text-white text-xs font-semibold rounded-xl hover:opacity-90 transition-opacity font-body shadow-button"
+          rel="noreferrer"
+          style={styles.meetingLink}
         >
-          <Video size={13} />
-          Join Meeting
+          🔗 Join Online Consultation
         </a>
+      )}
+
+      {/* Waiting banner for confirmed but no link yet */}
+      {appt.status === 'confirmed' && !appt.meetingLink && (
+        <div style={styles.waitingLink}>
+          ⏳ Waiting for doctor to add meeting link
+        </div>
+      )}
+
+      {/* Cancel button for pending appointments */}
+      {appt.status === 'pending' && (
+        <button
+          onClick={handleCancel}
+          disabled={cancelling}
+          style={styles.cancelBtn}
+        >
+          {cancelling ? 'Cancelling...' : 'Cancel Appointment'}
+        </button>
+      )}
+    </div>
+  );
+}
+
+function DetailRow({ label, value }) {
+  return (
+    <div style={styles.detailRow}>
+      <span style={styles.detailLabel}>{label}</span>
+      <span style={styles.detailValue}>{value}</span>
+    </div>
+  );
+}
+
+// ── Main Patient Portal ─────────────────────────────────────────────────────
+export default function PatientPortal() {
+  const { socket } = useSocket();
+
+  const [appointments, setAppointments] = useState([]);
+  const [updatedIds, setUpdatedIds]     = useState(new Set());
+  const [toasts, setToasts]             = useState([]);
+  const [activeTab, setActiveTab]       = useState('all');
+  const [loading, setLoading]           = useState(true);
+
+  const fetchAppointments = useCallback(async () => {
+    try {
+      setLoading(true);
+      const res = await axios.get(`${API}/api/appointments/my`, {
+        headers: getAuthHeader(),
+      });
+      setAppointments(res.data.appointments || []);
+    } catch (err) {
+      console.error('Failed to fetch appointments:', err.response?.status, err.response?.data);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => { fetchAppointments(); }, [fetchAppointments]);
+
+  // Socket: live status + meeting link updates
+  useEffect(() => {
+    if (!socket) return;
+
+    const handleStatusUpdate = (data) => {
+      const updated = data.appointment;
+      // Replace the whole appointment object so meetingLink is included
+      setAppointments(prev =>
+        prev.map(a => a._id === updated._id ? { ...a, ...updated } : a)
+      );
+      setUpdatedIds(prev => new Set(prev).add(updated._id));
+      setToasts(prev => [...prev, { id: Date.now(), ...data }]);
+      setTimeout(() => {
+        setUpdatedIds(prev => {
+          const s = new Set(prev);
+          s.delete(updated._id);
+          return s;
+        });
+      }, 10000);
+    };
+
+    socket.on('appointment_status_updated', handleStatusUpdate);
+    return () => socket.off('appointment_status_updated', handleStatusUpdate);
+  }, [socket]);
+
+  // ✅ FIXED: correct cancel URL — was /cancel/${id}, must be /${id}/cancel
+  const handleCancel = async (id) => {
+    try {
+      await axios.put(
+        `${API}/api/appointments/${id}/cancel`,
+        {},
+        { headers: getAuthHeader() }
+      );
+      setAppointments(prev =>
+        prev.map(a => a._id === id ? { ...a, status: 'cancelled' } : a)
+      );
+    } catch (err) {
+      alert('Cancellation failed: ' + (err.response?.data?.message || err.message));
+    }
+  };
+
+  const filtered = appointments.filter(a => {
+    if (activeTab === 'all')       return true;
+    if (activeTab === 'pending')   return a.status === 'pending';
+    if (activeTab === 'confirmed') return a.status === 'confirmed';
+    if (activeTab === 'cancelled') return a.status === 'cancelled';
+    return true;
+  });
+
+  const pendingCount   = appointments.filter(a => a.status === 'pending').length;
+  const confirmedCount = appointments.filter(a => a.status === 'confirmed').length;
+
+  return (
+    <div style={styles.page}>
+
+      {/* Toasts */}
+      <div style={styles.toastContainer}>
+        {toasts.map(t => (
+          <StatusToast
+            key={t.id}
+            notification={t}
+            onDismiss={() => setToasts(prev => prev.filter(x => x.id !== t.id))}
+          />
+        ))}
+      </div>
+
+      {/* Header */}
+      <div style={styles.header}>
+        <div>
+          <h1 style={styles.heading}>My Appointments</h1>
+          <p style={styles.subheading}>
+            {confirmedCount} confirmed · {pendingCount} awaiting approval
+          </p>
+        </div>
+        <button onClick={fetchAppointments} style={styles.refreshBtn} title="Refresh">
+          ↻ Refresh
+        </button>
+      </div>
+
+      {/* Summary cards */}
+      <div style={styles.summaryRow}>
+        {[
+          { label: 'Total',     value: appointments.length,                                       color: '#0ea5e9' },
+          { label: 'Pending',   value: pendingCount,                                              color: '#f59e0b' },
+          { label: 'Confirmed', value: confirmedCount,                                            color: '#10b981' },
+          { label: 'Cancelled', value: appointments.filter(a => a.status === 'cancelled').length, color: '#ef4444' },
+        ].map(s => (
+          <div key={s.label} style={{ ...styles.summaryCard, borderTop: `4px solid ${s.color}` }}>
+            <p style={{ ...styles.summaryValue, color: s.color }}>{s.value}</p>
+            <p style={styles.summaryLabel}>{s.label}</p>
+          </div>
+        ))}
+      </div>
+
+      {/* Tabs */}
+      <div style={styles.tabs}>
+        {['all', 'pending', 'confirmed', 'cancelled'].map(tab => (
+          <button
+            key={tab}
+            onClick={() => setActiveTab(tab)}
+            style={{ ...styles.tab, ...(activeTab === tab ? styles.tabActive : {}) }}
+          >
+            {tab.charAt(0).toUpperCase() + tab.slice(1)}
+          </button>
+        ))}
+      </div>
+
+      {/* List */}
+      {loading ? (
+        <div style={styles.loadingWrap}>
+          <div style={styles.spinner} />
+          <p>Loading your appointments...</p>
+        </div>
+      ) : filtered.length === 0 ? (
+        <div style={styles.empty}>
+          <p style={{ fontSize: 40 }}>📭</p>
+          <p>No {activeTab !== 'all' ? activeTab : ''} appointments yet.</p>
+        </div>
       ) : (
-        <div className="flex-shrink-0 px-4 py-2 bg-slate-100 text-slate-400 text-xs font-semibold rounded-xl font-body">
-          {appointment.approvalStatus === 'rejected' ? 'Rejected' : 'Awaiting'}
+        <div style={styles.list}>
+          {filtered.map(appt => (
+            <AppointmentCard
+              key={appt._id}
+              appt={appt}
+              onCancel={handleCancel}
+              isUpdated={updatedIds.has(appt._id)}
+            />
+          ))}
         </div>
       )}
     </div>
-  )
+  );
 }
 
-// ── Main DashboardPage Component ─────────────────
-export default function DashboardPage() {
-  var authData = useAuth()
-  var user = authData.user
+// ─── Styles ──────────────────────────────────────────────────────────────────
+const styles = {
+  page:         { fontFamily: 'system-ui, sans-serif', padding: '24px', maxWidth: 900, margin: '0 auto' },
+  header:       { display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 24 },
+  heading:      { fontSize: 26, fontWeight: 700, margin: 0, color: '#0f172a' },
+  subheading:   { fontSize: 14, color: '#64748b', marginTop: 4 },
+  refreshBtn:   { padding: '8px 16px', background: '#f1f5f9', border: '1px solid #e2e8f0', borderRadius: 10, fontSize: 13, fontWeight: 600, color: '#475569', cursor: 'pointer' },
 
-  var appointmentData = useAppointments()
-  var appointments = appointmentData.appointments
-  var cancelAppointment = appointmentData.cancelAppointment
-  var fetchAppointments = appointmentData.fetchAppointments
+  summaryRow:   { display: 'grid', gridTemplateColumns: 'repeat(4,1fr)', gap: 14, marginBottom: 28 },
+  summaryCard:  { background: '#fff', borderRadius: 16, padding: '16px 20px', boxShadow: '0 1px 8px rgba(0,0,0,0.07)' },
+  summaryValue: { fontSize: 28, fontWeight: 800, margin: 0 },
+  summaryLabel: { fontSize: 13, color: '#64748b', margin: '4px 0 0' },
 
-  var recommended = getRecommendedDoctors(null, null, 3)
-  var activeTabState = useState('all')
-  var activeTab = activeTabState[0]
-  var setActiveTab = activeTabState[1]
+  tabs:         { display: 'flex', gap: 8, marginBottom: 20 },
+  tab:          { padding: '8px 18px', borderRadius: 20, border: '1px solid #e2e8f0', background: '#f8fafc', cursor: 'pointer', fontSize: 14, color: '#475569', fontWeight: 500 },
+  tabActive:    { background: '#6366f1', color: '#fff', border: '1px solid #6366f1' },
 
-  var onlineMeetingsState = useState([])
-  var onlineMeetings = onlineMeetingsState[0]
-  var setOnlineMeetings = onlineMeetingsState[1]
+  list:         { display: 'flex', flexDirection: 'column', gap: 16 },
 
-  var displayName = user ? user.name : dummyUser.name
-  var initials = getInitials(displayName)
+  card:         { background: '#fff', borderRadius: 20, padding: '20px 24px', boxShadow: '0 2px 12px rgba(0,0,0,0.07)', border: '1px solid #f1f5f9', position: 'relative' },
+  cardUpdated:  { border: '2px solid #6366f1', boxShadow: '0 0 0 4px rgba(99,102,241,0.1)' },
+  updatedBadge: { position: 'absolute', top: -10, left: 16, background: '#6366f1', color: '#fff', fontSize: 10, fontWeight: 700, padding: '2px 10px', borderRadius: 10, letterSpacing: 1 },
 
-  useEffect(function () {
-    if (fetchAppointments) {
-      fetchAppointments()
-    }
-  }, [])
+  cardHeader:   { display: 'flex', alignItems: 'center', gap: 14, marginBottom: 16 },
+  docAvatar:    { width: 48, height: 48, borderRadius: '50%', background: 'linear-gradient(135deg,#6366f1,#0ea5e9)', color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 700, fontSize: 20, flexShrink: 0 },
+  docName:      { margin: 0, fontWeight: 700, fontSize: 16, color: '#0f172a' },
+  docSpec:      { margin: '3px 0 0', fontSize: 13, color: '#64748b' },
+  statusBadge:  { padding: '5px 14px', borderRadius: 20, fontSize: 13, fontWeight: 600, whiteSpace: 'nowrap' },
 
-  useEffect(function () {
-    var online = appointments.filter(function (a) {
-      return a.appointmentType === 'online'
-    })
-    setOnlineMeetings(online)
-  }, [appointments])
+  details:      { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, marginBottom: 16, background: '#f8fafc', borderRadius: 12, padding: 14 },
+  detailRow:    { display: 'flex', flexDirection: 'column', gap: 2 },
+  detailLabel:  { fontSize: 11, color: '#94a3b8', fontWeight: 500, textTransform: 'uppercase', letterSpacing: 0.5 },
+  detailValue:  { fontSize: 13, color: '#334155', fontWeight: 500 },
 
-  var upcoming = appointments.filter(function (a) { return a.status === 'upcoming' })
-  var completed = appointments.filter(function (a) { return a.status === 'completed' })
-  var cancelled = appointments.filter(function (a) { return a.status === 'cancelled' })
-  var online = appointments.filter(function (a) { return a.appointmentType === 'online' })
-  var approvedOnline = online.filter(function (a) { return a.approvalStatus === 'approved' })
+  meetingLink:  { display: 'block', textAlign: 'center', padding: '12px 0', background: '#eff6ff', color: '#1d4ed8', borderRadius: 12, fontWeight: 700, fontSize: 14, textDecoration: 'none', marginBottom: 8, border: '1px solid #bfdbfe' },
+  waitingLink:  { textAlign: 'center', padding: '10px 0', background: '#fefce8', color: '#92400e', borderRadius: 12, fontSize: 13, fontWeight: 500, marginBottom: 8, border: '1px solid #fde68a' },
 
-  var filteredAppointments = appointments
-  if (activeTab === 'upcoming') filteredAppointments = upcoming
-  else if (activeTab === 'completed') filteredAppointments = completed
-  else if (activeTab === 'cancelled') filteredAppointments = cancelled
-  else if (activeTab === 'online') filteredAppointments = online
+  cancelBtn:    { width: '100%', padding: '10px 0', background: '#fff1f2', color: '#9f1239', border: '1px solid #fecdd3', borderRadius: 12, fontWeight: 600, fontSize: 14, cursor: 'pointer' },
 
-  var stats = [
-    {
-      label: 'Total Appointments',
-      value: appointments.length,
-      icon: Calendar,
-      color: 'from-primary-500 to-secondary-500',
-      change: '+2 this month',
-    },
-    {
-      label: 'Upcoming',
-      value: upcoming.length,
-      icon: AlarmClock,
-      color: 'from-secondary-500 to-accent-500',
-      change: upcoming.length > 0 ? 'Next in 3 days' : 'None scheduled',
-    },
-    {
-      label: 'Completed',
-      value: completed.length,
-      icon: CheckCircle2,
-      color: 'from-accent-500 to-accent-600',
-      change: 'All successful',
-    },
-    {
-      label: 'Online Sessions',
-      value: online.length,
-      icon: Video,
-      color: 'from-purple-500 to-primary-500',
-      change: approvedOnline.length + ' approved',
-    },
-  ]
+  loadingWrap:  { textAlign: 'center', padding: 60, color: '#94a3b8' },
+  spinner:      { width: 36, height: 36, border: '3px solid #e2e8f0', borderTop: '3px solid #6366f1', borderRadius: '50%', margin: '0 auto 12px', animation: 'spin 0.8s linear infinite' },
+  empty:        { textAlign: 'center', padding: 60, color: '#94a3b8' },
 
-  var tabs = [
-    { key: 'all', label: 'All' },
-    { key: 'upcoming', label: 'Upcoming' },
-    { key: 'online', label: 'Online' },
-    { key: 'completed', label: 'Completed' },
-    { key: 'cancelled', label: 'Cancelled' },
-  ]
-
-  var quickActions = [
-    { label: 'Find a Doctor', to: '/doctors', icon: Stethoscope, color: 'text-primary-600', bg: 'bg-primary-50' },
-    { label: 'Book In-Person', to: '/doctors', icon: MapPin, color: 'text-accent-600', bg: 'bg-accent-50' },
-    { label: 'Book Online', to: '/doctors', icon: Video, color: 'text-secondary-600', bg: 'bg-secondary-50' },
-    { label: 'Health Report', to: '#', icon: BarChart3, color: 'text-purple-600', bg: 'bg-purple-50' },
-  ]
-
-  var healthItems = [
-    { label: 'Blood Group', value: dummyUser.bloodGroup, icon: Heart, color: 'text-red-500', bg: 'bg-red-50' },
-    { label: 'Age', value: '35', icon: User, color: 'text-primary-500', bg: 'bg-primary-50' },
-    { label: 'Member Since', value: '2023', icon: Star, color: 'text-amber-500', bg: 'bg-amber-50' },
-    { label: 'Doctors Visited', value: completed.length || 8, icon: Stethoscope, color: 'text-secondary-500', bg: 'bg-secondary-50' },
-  ]
-
-  var howItWorks = [
-    { step: '1', text: 'Book an online consultation with any doctor' },
-    { step: '2', text: 'Doctor reviews and approves your request' },
-    { step: '3', text: 'A meeting link is generated automatically' },
-    { step: '4', text: 'Join the video call at your scheduled time' },
-  ]
-
-  var nextUpcoming = upcoming.length > 0 ? upcoming[0] : null
-  var nextDoctorName = nextUpcoming ? getDoctorName(nextUpcoming) : ''
-  var nextSpecialty = nextUpcoming ? getSpecialty(nextUpcoming) : ''
-  var nextInitials = nextUpcoming ? (nextUpcoming.initials || getInitials(nextDoctorName)) : ''
-  var nextAvatarColor = nextUpcoming ? (nextUpcoming.avatarColor || 'from-primary-500 to-secondary-500') : ''
-
-  return (
-    <div className="min-h-screen bg-brand-bg">
-
-      {/* Header */}
-      <div className="bg-gradient-to-br from-primary-700 via-primary-600 to-secondary-600 pt-8 pb-28 px-4">
-        <div className="max-w-7xl mx-auto">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-4">
-              <div className="w-14 h-14 rounded-2xl bg-white/20 backdrop-blur-sm flex items-center justify-center text-white font-bold font-display text-xl border border-white/30">
-                {initials}
-              </div>
-              <div>
-                <p className="text-white/70 text-sm font-body">Good day,</p>
-                <h1 className="font-display font-bold text-2xl text-white">
-                  {displayName.split(' ')[0]}
-                </h1>
-              </div>
-            </div>
-            <div className="flex items-center gap-3">
-              <button className="w-10 h-10 rounded-xl bg-white/15 flex items-center justify-center text-white hover:bg-white/25 transition-colors">
-                <Bell size={18} />
-              </button>
-              <button className="w-10 h-10 rounded-xl bg-white/15 flex items-center justify-center text-white hover:bg-white/25 transition-colors">
-                <Settings size={18} />
-              </button>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 -mt-20 pb-16">
-
-        {/* Stats */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
-          {stats.map(function (stat) {
-            var Icon = stat.icon
-            return (
-              <div
-                key={stat.label}
-                className="bg-white rounded-2xl p-5 shadow-card border border-slate-100 hover:-translate-y-1 transition-transform duration-300 group"
-              >
-                <div className={'w-10 h-10 rounded-xl bg-gradient-to-br ' + stat.color + ' flex items-center justify-center mb-3 group-hover:scale-110 transition-transform'}>
-                  <Icon size={18} className="text-white" />
-                </div>
-                <p className="font-display font-bold text-2xl text-brand-text">{stat.value}</p>
-                <p className="text-xs text-slate-500 font-body mt-0.5">{stat.label}</p>
-                <p className="text-xs text-accent-600 font-semibold font-body mt-1.5">{stat.change}</p>
-              </div>
-            )
-          })}
-        </div>
-
-        <div className="grid lg:grid-cols-3 gap-8">
-
-          {/* Main Column */}
-          <div className="lg:col-span-2 flex flex-col gap-6">
-
-            {/* Online Meetings */}
-            {onlineMeetings.length > 0 ? (
-              <div className="bg-white rounded-2xl shadow-card border border-slate-100 overflow-hidden">
-                <div className="flex items-center justify-between p-6 border-b border-slate-50">
-                  <div className="flex items-center gap-3">
-                    <div className="w-9 h-9 rounded-xl bg-secondary-100 flex items-center justify-center">
-                      <Video size={16} className="text-secondary-600" />
-                    </div>
-                    <h2 className="font-display font-semibold text-lg text-brand-text">
-                      Online Consultations
-                    </h2>
-                  </div>
-                  <span className="badge bg-secondary-50 text-secondary-600 text-xs">
-                    {onlineMeetings.length} session(s)
-                  </span>
-                </div>
-                <div className="p-6 flex flex-col gap-3">
-                  {onlineMeetings.map(function (meeting) {
-                    return (
-                      <MeetingCard key={meeting._id || meeting.id} appointment={meeting} />
-                    )
-                  })}
-                </div>
-                <div className="mx-6 mb-6 p-4 bg-secondary-50 border border-secondary-100 rounded-xl">
-                  <p className="text-xs text-secondary-700 font-body">
-                    Book online, doctor approves, get meeting link, join session.
-                  </p>
-                </div>
-              </div>
-            ) : null}
-
-            {/* Appointments */}
-            <div className="bg-white rounded-2xl shadow-card border border-slate-100 overflow-hidden">
-              <div className="flex items-center justify-between p-6 border-b border-slate-50">
-                <h2 className="font-display font-semibold text-lg text-brand-text">My Appointments</h2>
-                <Link
-                  to="/doctors"
-                  className="flex items-center gap-1.5 text-xs font-semibold text-primary-600 bg-primary-50 px-3 py-1.5 rounded-lg hover:bg-primary-100 transition-colors font-body"
-                >
-                  <Plus size={12} />
-                  Book New
-                </Link>
-              </div>
-
-              {/* Tabs */}
-              <div className="flex gap-1 p-2 bg-slate-50 mx-6 mt-4 rounded-xl overflow-x-auto">
-                {tabs.map(function (tab) {
-                  return (
-                    <button
-                      key={tab.key}
-                      onClick={function () { setActiveTab(tab.key) }}
-                      className={
-                        'flex-shrink-0 py-2 px-3 text-xs font-semibold rounded-lg transition-all duration-200 font-body ' +
-                        (activeTab === tab.key
-                          ? 'bg-white text-primary-600 shadow-sm'
-                          : 'text-slate-500 hover:text-slate-700')
-                      }
-                    >
-                      {tab.label}
-                    </button>
-                  )
-                })}
-              </div>
-
-              {/* List */}
-              <div className="p-6 flex flex-col gap-3">
-                {filteredAppointments.length === 0 ? (
-                  <div className="text-center py-8">
-                    <Calendar size={36} className="text-slate-200 mx-auto mb-3" />
-                    <p className="text-slate-500 text-sm font-body">No appointments in this category</p>
-                    <Link
-                      to="/doctors"
-                      className="mt-3 inline-block text-xs font-semibold text-primary-600 hover:underline font-body"
-                    >
-                      Find a doctor
-                    </Link>
-                  </div>
-                ) : (
-                  filteredAppointments.map(function (apt) {
-                    return (
-                      <AppointmentRow
-                        key={apt._id || apt.id}
-                        appointment={apt}
-                        onCancel={cancelAppointment}
-                      />
-                    )
-                  })
-                )}
-              </div>
-            </div>
-
-            {/* Health Profile */}
-            <div className="bg-white rounded-2xl shadow-card border border-slate-100 p-6">
-              <div className="flex items-center justify-between mb-5">
-                <h2 className="font-display font-semibold text-lg text-brand-text">Health Profile</h2>
-                <button className="text-xs text-primary-600 font-semibold font-body hover:underline">Edit</button>
-              </div>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-                {healthItems.map(function (item) {
-                  var Icon = item.icon
-                  return (
-                    <div key={item.label} className={item.bg + ' rounded-2xl p-4 text-center'}>
-                      <Icon size={18} className={item.color + ' mx-auto mb-2'} />
-                      <p className="font-display font-bold text-lg text-brand-text">{item.value}</p>
-                      <p className="text-xs text-slate-500 font-body">{item.label}</p>
-                    </div>
-                  )
-                })}
-              </div>
-            </div>
-          </div>
-
-          {/* Sidebar */}
-          <div className="flex flex-col gap-6">
-
-            {/* Quick Actions */}
-            <div className="bg-white rounded-2xl shadow-card border border-slate-100 p-6">
-              <h3 className="font-display font-semibold text-base text-brand-text mb-4">Quick Actions</h3>
-              <div className="flex flex-col gap-2">
-                {quickActions.map(function (item) {
-                  var Icon = item.icon
-                  return (
-                    <Link
-                      key={item.label}
-                      to={item.to}
-                      className="flex items-center gap-3 p-3 rounded-xl hover:bg-slate-50 transition-colors group"
-                    >
-                      <div className={'w-9 h-9 rounded-xl ' + item.bg + ' flex items-center justify-center flex-shrink-0 group-hover:scale-110 transition-transform'}>
-                        <Icon size={16} className={item.color} />
-                      </div>
-                      <span className="text-sm font-semibold text-slate-700 font-body">{item.label}</span>
-                      <ChevronRight size={14} className="text-slate-300 ml-auto group-hover:text-slate-500 transition-colors" />
-                    </Link>
-                  )
-                })}
-              </div>
-            </div>
-
-            {/* Next Appointment */}
-            {nextUpcoming ? (
-              <div className="bg-gradient-to-br from-primary-600 to-secondary-500 rounded-2xl p-5 text-white">
-                <div className="flex items-center gap-2 mb-4">
-                  <AlarmClock size={15} className="text-white/80" />
-                  <span className="text-xs font-semibold text-white/80 font-body uppercase tracking-wide">
-                    Next Appointment
-                  </span>
-                </div>
-                <div className="flex items-center gap-3 mb-4">
-                  <div className="w-10 h-10 rounded-xl bg-white/20 flex items-center justify-center text-white font-bold font-display text-sm border border-white/30 flex-shrink-0">
-                    {nextInitials}
-                  </div>
-                  <div>
-                    <p className="font-semibold text-white text-sm font-display">{nextDoctorName}</p>
-                    <p className="text-white/70 text-xs font-body">{nextSpecialty}</p>
-                    <span className="text-xs font-semibold px-2 py-0.5 rounded-full mt-1 inline-block bg-white/20 text-white">
-                      {nextUpcoming.appointmentType === 'online' ? 'Online' : 'In-Person'}
-                    </span>
-                  </div>
-                </div>
-                <div className="flex items-center gap-4 text-sm text-white/80 font-body">
-                  <div className="flex items-center gap-1.5">
-                    <Calendar size={13} />
-                    {nextUpcoming.date}
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <Clock size={13} />
-                    {nextUpcoming.time}
-                  </div>
-                </div>
-                {nextUpcoming.appointmentType === 'online' &&
-                  nextUpcoming.approvalStatus === 'approved' &&
-                  nextUpcoming.meetingLink ? (
-                  <a
-                    href={nextUpcoming.meetingLink}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="mt-4 flex items-center justify-center gap-2 w-full py-2.5 bg-white text-primary-600 font-semibold text-sm rounded-xl hover:bg-white/90 transition-colors font-body"
-                  >
-                    <Video size={15} />
-                    Join Meeting Now
-                  </a>
-                ) : null}
-              </div>
-            ) : null}
-
-            {/* Recommendations */}
-            <div>
-              <div className="flex items-center gap-2 mb-3">
-                <TrendingUp size={15} className="text-secondary-500" />
-                <h3 className="font-display font-semibold text-sm text-slate-700">Recommended</h3>
-              </div>
-              <div className="flex flex-col gap-3">
-                {recommended.map(function (doc) {
-                  return <RecommendationCard key={doc.id} doctor={doc} />
-                })}
-              </div>
-            </div>
-
-            {/* How it works */}
-            <div className="bg-gradient-to-br from-secondary-50 to-primary-50 rounded-2xl p-5 border border-secondary-100">
-              <h3 className="font-display font-semibold text-sm text-brand-text mb-3">
-                How Online Consultation Works
-              </h3>
-              <div className="flex flex-col gap-3">
-                {howItWorks.map(function (item) {
-                  return (
-                    <div key={item.step} className="flex items-start gap-3">
-                      <div className="w-6 h-6 rounded-full bg-primary-100 flex items-center justify-center flex-shrink-0">
-                        <span className="text-xs font-bold text-primary-600 font-display">{item.step}</span>
-                      </div>
-                      <p className="text-xs text-slate-600 font-body">{item.text}</p>
-                    </div>
-                  )
-                })}
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-    </div>
-  )
-}
+  toastContainer: { position: 'fixed', top: 24, right: 24, zIndex: 9999, display: 'flex', flexDirection: 'column', gap: 10, maxWidth: 360 },
+  toast:          { color: '#f8fafc', borderRadius: 16, padding: '14px 16px', display: 'flex', alignItems: 'flex-start', gap: 12, boxShadow: '0 8px 32px rgba(0,0,0,0.25)' },
+  toastBody:      { flex: 1 },
+  toastTitle:     { margin: 0, fontWeight: 600, fontSize: 14 },
+  toastLink:      { display: 'inline-block', marginTop: 6, color: '#93c5fd', fontSize: 13, fontWeight: 600 },
+  toastSub:       { margin: '4px 0 0', fontSize: 12, color: '#94a3b8' },
+  toastClose:     { background: 'none', border: 'none', color: '#94a3b8', cursor: 'pointer', fontSize: 16, padding: 0 },
+};

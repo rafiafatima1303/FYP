@@ -2,7 +2,7 @@ const express = require('express');
 const router = express.Router();
 const { getRecommendations } = require('../controllers/recommendationController');
 
-// GET /api/recommendations?area=D-Ground&specialty=Cardiology&maxFee=3000
+// Smart Scoring Engine Hook (Triggers when filters update)
 router.get('/', getRecommendations);
 
 module.exports = router;

@@ -1,103 +1,58 @@
-const mongoose = require('mongoose')
+const mongoose = require('mongoose');
 
 const appointmentSchema = new mongoose.Schema(
   {
-    // ── Core fields ──────────────────────────────
-    user: {
-      type: mongoose.Schema.Types.ObjectId,
-      ref: 'User',
-      required: true,
-    },
     doctor: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'Doctor',
       required: true,
     },
+    patient: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      required: true,
+    },
     date: {
-      type: String,
+      type: Date,
       required: true,
     },
     time: {
-      type: String,
+      type: String,   // e.g., "10:30 AM"
       required: true,
+    },
+    reason: {
+      type: String,
+      trim: true,
+      default: '',
     },
     type: {
       type: String,
-      enum: ['Consultation', 'Follow-up', 'Emergency', 'Checkup'],
-      default: 'Consultation',
+      enum: ['In-Person', 'Online', 'Consultation'],
+      default: 'In-Person',
     },
-    notes: {
-      type: String,
-      default: '',
-    },
-    fee: {
-      type: Number,
-      required: true,
-    },
-
-    // ── Appointment type ─────────────────────────
-    // Whether patient wants to visit clinic or do video call
-    appointmentType: {
-      type: String,
-      enum: ['in-person', 'online'],
-      default: 'in-person',
-    },
-
-    // ── Approval workflow ────────────────────────
-    // Main status visible to patient
     status: {
       type: String,
-      enum: ['upcoming', 'completed', 'cancelled'],
-      default: 'upcoming',
-    },
-
-    // Doctor approval status
-    approvalStatus: {
-      type: String,
-      enum: ['pending', 'approved', 'rejected', 'rescheduled'],
+      enum: ['pending', 'confirmed', 'cancelled'],
       default: 'pending',
     },
-
-    // Doctor's message to patient (reason for rejection etc)
-    doctorResponse: {
-      type: String,
-      default: '',
-    },
-
-    // Doctor suggested alternative slot
-    suggestedSlot: {
-      type: String,
-      default: '',
-    },
-
-    // When doctor approved
-    approvedAt: {
-      type: Date,
-      default: null,
-    },
-
-    // ── Online consultation ──────────────────────
-    onlineSlot: {
-      type: String,
-      default: '',
-    },
-
-    // Auto-generated meeting link for online appointments
     meetingLink: {
       type: String,
+      trim: true,
       default: '',
     },
-
-    // Online meeting approval status
-    meetingStatus: {
-      type: String,
-      enum: ['pending', 'approved', 'rejected', 'completed'],
-      default: 'pending',
+    statusUpdatedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+    },
+    statusUpdatedAt: {
+      type: Date,
     },
   },
-  {
-    timestamps: true,
-  }
-)
+  { timestamps: true }
+);
 
-module.exports = mongoose.model('Appointment', appointmentSchema)
+// Compound indexing to accelerate dashboard query performance
+appointmentSchema.index({ doctor: 1, date: -1 });
+appointmentSchema.index({ patient: 1, date: -1 });
+
+module.exports = mongoose.model('Appointment', appointmentSchema);

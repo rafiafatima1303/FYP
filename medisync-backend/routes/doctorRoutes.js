@@ -1,19 +1,15 @@
 const express = require('express');
 const router = express.Router();
-const {
-  getDoctors,
-  getDoctorById,
-  getRecommendations,
-  addDoctor,
-} = require('../controllers/doctorController');
-const { protect } = require('../middleware/authMiddleware');
+const { getDoctors, getDoctorById, getRecommendations, addDoctor, updateDoctorProfile } = require('../controllers/doctorController');
+const { protect, doctorOnly } = require('../middleware/authMiddleware');
 
-// Public routes
-router.get('/', getDoctors);                        // GET /api/doctors
-router.get('/recommendations', getRecommendations); // GET /api/doctors/recommendations
-router.get('/:id', getDoctorById);                  // GET /api/doctors/:id
+// ✅ Specific static routes FIRST
+router.get('/', getDoctors);
+router.get('/recommendations', getRecommendations);
+router.put('/profile/update', protect, doctorOnly, updateDoctorProfile);
+router.post('/', protect, addDoctor);
 
-// Protected route
-router.post('/', protect, addDoctor);               // POST /api/doctors
+// ✅ Wildcard param route LAST
+router.get('/:id', getDoctorById);
 
 module.exports = router;

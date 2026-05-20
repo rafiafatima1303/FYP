@@ -1,360 +1,257 @@
-const Appointment = require('../models/Appointment')
-const Doctor = require('../models/Doctor')
+const Appointment = require('../models/Appointment');
+const Doctor = require('../models/Doctor');
 
-// ── Generate meeting link ────────────────────────
-function generateMeetingLink() {
-  const chars = 'abcdefghijklmnopqrstuvwxyz0123456789'
-  let roomId = ''
-  for (let i = 0; i < 8; i++) {
-    roomId += chars[Math.floor(Math.random() * chars.length)]
-  }
-  return 'https://meet.medisync.com/room-' + roomId
+// ─── Helper: resolve the Doctor's *user* account ID so we can target their socket room ───
+async function getDoctorUserId(doctorObjectId) {
+  const doc = await Doctor.findById(doctorObjectId).select('userId');
+  return doc?.userId?.toString() || null;
 }
 
-// ── Book appointment ─────────────────────────────
-// @route POST /api/appointments
-// @access Private (patient)
-const bookAppointment = async (req, res) => {
+// @desc    Patient: Book a new appointment
+// @route   POST /api/appointments
+// @access  Private (Patient Only)
+exports.createAppointment = async (req, res) => {
   try {
-    const {
-      doctorId, date, time, type,
-      notes, appointmentType, onlineSlot,
-    } = req.body
+    const { doctor, date, time, reason, type } = req.body;
+    const patientId = req.user._id;
 
-    if (!doctorId || !date || !time) {
+    if (!doctor || !date || !time) {
       return res.status(400).json({
         success: false,
-        message: 'Please provide doctorId, date and time',
-      })
+        message: 'Missing mandatory parameters: doctor, date, or time.',
+      });
     }
 
-    const doctor = await Doctor.findById(doctorId)
-    if (!doctor) {
+    const doctorExists = await Doctor.findById(doctor);
+    if (!doctorExists) {
       return res.status(404).json({
         success: false,
-        message: 'Doctor not found',
-      })
+        message: 'The requested healthcare practitioner profile was not found.',
+      });
     }
 
-    // Check slot conflict
-    const existing = await Appointment.findOne({
-      doctor: doctorId,
+    const newAppointment = new Appointment({
+      patient: patientId,
+      doctor,
       date,
       time,
-      approvalStatus: { $in: ['pending', 'approved'] },
-    })
+      reason: reason || '',
+      type: type || 'In-Person',
+      status: 'pending',
+    });
 
-    if (existing) {
-      return res.status(400).json({
-        success: false,
-        message: 'This time slot is already booked',
-      })
+    let savedAppointment = await newAppointment.save();
+    savedAppointment = await savedAppointment.populate([
+      { path: 'doctor', select: 'name specialty hospital userId' },
+      { path: 'patient', select: 'name phone' },
+    ]);
+
+    // ── SOCKET.IO: Notify the specific doctor in real-time ─────────────────
+    // The doctor's private room is keyed by their User account ID (not Doctor profile ID)
+    const doctorUserId = savedAppointment.doctor.userId?.toString();
+    if (doctorUserId && req.io) {
+      req.io.to(`doctor:${doctorUserId}`).emit('new_appointment', {
+        type: 'NEW_APPOINTMENT',
+        appointment: savedAppointment,
+        message: `New appointment request from ${savedAppointment.patient.name}`,
+        timestamp: new Date().toISOString(),
+      });
     }
-
-    const isOnline = appointmentType === 'online'
-
-    const appointment = await Appointment.create({
-      user: req.user._id,
-      doctor: doctorId,
-      date,
-      time,
-      type: type || 'Consultation',
-      notes: notes || '',
-      fee: doctor.fee,
-      appointmentType: isOnline ? 'online' : 'in-person',
-      onlineSlot: isOnline ? (onlineSlot || time) : '',
-      approvalStatus: 'pending',
-      meetingStatus: isOnline ? 'pending' : 'completed',
-      status: 'upcoming',
-    })
-
-    await appointment.populate('doctor', 'name specialty hospital area')
-    await appointment.populate('user', 'name email phone')
 
     res.status(201).json({
       success: true,
-      message: isOnline
-        ? 'Online consultation request sent! Waiting for doctor approval.'
-        : 'Appointment request sent! Waiting for doctor approval.',
-      appointment,
-    })
-
+      message: 'Appointment scheduled successfully!',
+      appointment: savedAppointment,
+    });
   } catch (error) {
-    console.log('bookAppointment error:', error.message)
-    res.status(500).json({ success: false, message: error.message })
+    res.status(500).json({ success: false, message: error.message });
   }
-}
+};
 
-// ── Get patient appointments ─────────────────────
-// @route GET /api/appointments/my
-// @access Private (patient)
-const getMyAppointments = async (req, res) => {
+// @desc    Doctor: Get their appointment queue
+// @route   GET /api/appointments/doctor
+// @access  Private (Doctor Only)
+exports.getDoctorAppointments = async (req, res) => {
   try {
-    const { status, appointmentType, approvalStatus } = req.query
+    const authenticatedUserId = req.user._id;
+    const doctorProfile = await Doctor.findOne({ userId: authenticatedUserId });
 
-    let filter = { user: req.user._id }
+    if (!doctorProfile) {
+      return res.status(404).json({
+        success: false,
+        message: 'Practitioner profile not found for this account.',
+      });
+    }
 
-    if (status && status !== 'all') filter.status = status
-    if (appointmentType) filter.appointmentType = appointmentType
-    if (approvalStatus) filter.approvalStatus = approvalStatus
+    const appointments = await Appointment.find({ doctor: doctorProfile._id })
+      .populate('patient', 'name phone email')
+      .sort({ date: 1, time: 1 });
 
-    const appointments = await Appointment.find(filter)
-      .populate('doctor', 'name specialty hospital area fee rating phone')
-      .sort({ createdAt: -1 })
-
-    res.json({
+    res.status(200).json({
       success: true,
       count: appointments.length,
-      appointments,
-    })
+      appointments: appointments || [],
+    });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message })
+    res.status(500).json({ success: false, message: error.message });
   }
-}
+};
 
-// ── Get doctor appointments ──────────────────────
-// @route GET /api/appointments/doctor
-// @access Private (doctor)
-const getDoctorAppointments = async (req, res) => {
+// @desc    Patient: Get all their appointments
+// @route   GET /api/appointments/my
+// @access  Private (Patient Only)
+exports.getPatientAppointments = async (req, res) => {
   try {
-    const { approvalStatus } = req.query
+    const patientId = req.user._id;
+    const appointments = await Appointment.find({ patient: patientId })
+      .populate('doctor', 'name specialty hospital area location')
+      .sort({ date: -1 });
 
-    // Find appointments for doctors linked to this user
-    const Doctor = require('../models/Doctor')
-    const doctor = await Doctor.findOne({ userId: req.user._id })
-
-    let filter = {}
-
-    if (doctor) {
-      filter.doctor = doctor._id
-    } else {
-      // Fallback: get all appointments if no doctor profile linked
-      filter = {}
-    }
-
-    if (approvalStatus && approvalStatus !== 'all') {
-      filter.approvalStatus = approvalStatus
-    }
-
-    const appointments = await Appointment.find(filter)
-      .populate('user', 'name email phone')
-      .populate('doctor', 'name specialty')
-      .sort({ createdAt: -1 })
-
-    res.json({
+    res.status(200).json({
       success: true,
-      count: appointments.length,
-      appointments,
-    })
+      appointments: appointments || [],
+    });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message })
+    res.status(500).json({ success: false, message: error.message });
   }
-}
+};
 
-// ── Approve appointment ──────────────────────────
-// @route PUT /api/appointments/:id/approve
-// @access Private
-const approveAppointment = async (req, res) => {
+// @desc    Single appointment lookup
+// @route   GET /api/appointments/:id
+// @access  Private
+exports.getAppointmentById = async (req, res) => {
   try {
     const appointment = await Appointment.findById(req.params.id)
+      .populate('patient', 'name phone')
+      .populate('doctor', 'name specialty hospital');
 
     if (!appointment) {
+      return res.status(404).json({ success: false, message: 'Appointment not found' });
+    }
+
+    res.status(200).json({ success: true, appointment });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+// @desc    Doctor: Approve or Deny appointment  |  Patient: sees real-time update
+// @route   PATCH /api/appointments/:id/status
+// @access  Private
+exports.updateAppointmentStatus = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { status, meetingLink } = req.body;
+
+    if (!['pending', 'confirmed', 'cancelled'].includes(status)) {
+      return res.status(400).json({ success: false, message: 'Invalid status value.' });
+    }
+
+    const updateFields = {
+      status,
+      statusUpdatedBy: req.user._id,
+      statusUpdatedAt: new Date(),
+    };
+
+    if (meetingLink && status === 'confirmed') {
+      updateFields.meetingLink = meetingLink;
+    }
+
+    const updatedAppointment = await Appointment.findByIdAndUpdate(
+      id,
+      updateFields,
+      { new: true, runValidators: true }
+    )
+      .populate('patient', 'name phone _id')
+      .populate('doctor', 'name specialty hospital userId');
+
+    if (!updatedAppointment) {
+      return res.status(404).json({ success: false, message: 'Appointment not found.' });
+    }
+
+    // ── SOCKET.IO: Notify the patient of the status change ─────────────────
+    const patientUserId = updatedAppointment.patient._id?.toString();
+    if (patientUserId && req.io) {
+      req.io.to(`patient:${patientUserId}`).emit('appointment_status_updated', {
+        type: 'STATUS_UPDATE',
+        appointment: updatedAppointment,
+        message:
+          status === 'confirmed'
+            ? `Your appointment with ${updatedAppointment.doctor.name} has been confirmed! ✅`
+            : `Your appointment with ${updatedAppointment.doctor.name} was cancelled.`,
+        timestamp: new Date().toISOString(),
+      });
+    }
+
+    // ── SOCKET.IO: Also echo back to the doctor's own dashboard ───────────
+    const doctorUserId = updatedAppointment.doctor.userId?.toString();
+    if (doctorUserId && req.io) {
+      req.io.to(`doctor:${doctorUserId}`).emit('appointment_status_updated', {
+        type: 'STATUS_UPDATE',
+        appointment: updatedAppointment,
+        timestamp: new Date().toISOString(),
+      });
+    }
+
+    res.status(200).json({ success: true, appointment: updatedAppointment });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+// @desc    Patient: Self-cancel appointment
+// @route   PUT /api/appointments/:id/cancel
+// @access  Private (Patient Only)
+exports.patientCancelAppointment = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const updatedAppointment = await Appointment.findOneAndUpdate(
+      { _id: id, patient: req.user._id },
+      {
+        status: 'cancelled',
+        statusUpdatedBy: req.user._id,
+        statusUpdatedAt: new Date(),
+      },
+      { new: true }
+    )
+      .populate('doctor', 'name specialty hospital userId')
+      .populate('patient', 'name _id');
+
+    if (!updatedAppointment) {
       return res.status(404).json({
         success: false,
-        message: 'Appointment not found',
-      })
+        message: 'Appointment not found or access denied.',
+      });
     }
 
-    appointment.approvalStatus = 'approved'
-    appointment.approvedAt = new Date()
-    appointment.status = 'upcoming'
-    appointment.doctorResponse = req.body.message || 'Your appointment has been approved.'
-
-    // Generate meeting link for online appointments
-    if (appointment.appointmentType === 'online') {
-      appointment.meetingLink = generateMeetingLink()
-      appointment.meetingStatus = 'approved'
+    // ── SOCKET.IO: Notify doctor that patient cancelled ────────────────────
+    const doctorUserId = updatedAppointment.doctor.userId?.toString();
+    if (doctorUserId && req.io) {
+      req.io.to(`doctor:${doctorUserId}`).emit('appointment_cancelled_by_patient', {
+        type: 'PATIENT_CANCELLED',
+        appointment: updatedAppointment,
+        message: `${updatedAppointment.patient.name} cancelled their appointment.`,
+        timestamp: new Date().toISOString(),
+      });
     }
 
-    await appointment.save()
-    await appointment.populate('user', 'name email')
-    await appointment.populate('doctor', 'name specialty')
-
-    res.json({
-      success: true,
-      message: appointment.appointmentType === 'online'
-        ? 'Appointment approved! Meeting link generated.'
-        : 'Appointment approved successfully!',
-      appointment,
-      meetingLink: appointment.meetingLink || null,
-    })
-
+    res.status(200).json({ success: true, appointment: updatedAppointment });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message })
+    res.status(500).json({ success: false, message: error.message });
   }
-}
+};
 
-// ── Reject appointment ───────────────────────────
-// @route PUT /api/appointments/:id/reject
-// @access Private
-const rejectAppointment = async (req, res) => {
+// @desc    Admin: Hard delete
+// @route   DELETE /api/appointments/:id
+// @access  Private
+exports.deleteAppointment = async (req, res) => {
   try {
-    const appointment = await Appointment.findById(req.params.id)
-
+    const appointment = await Appointment.findByIdAndDelete(req.params.id);
     if (!appointment) {
-      return res.status(404).json({
-        success: false,
-        message: 'Appointment not found',
-      })
+      return res.status(404).json({ success: false, message: 'Appointment not found' });
     }
-
-    appointment.approvalStatus = 'rejected'
-    appointment.status = 'cancelled'
-    appointment.meetingStatus = 'rejected'
-    appointment.doctorResponse = req.body.message || 'Sorry, I am not available at this time.'
-
-    await appointment.save()
-
-    res.json({
-      success: true,
-      message: 'Appointment rejected.',
-      appointment,
-    })
-
+    res.status(200).json({ success: true, message: 'Appointment deleted successfully' });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message })
+    res.status(500).json({ success: false, message: error.message });
   }
-}
-
-// ── Reschedule appointment ───────────────────────
-// @route PUT /api/appointments/:id/reschedule
-// @access Private
-const rescheduleAppointment = async (req, res) => {
-  try {
-    const { suggestedSlot, message } = req.body
-
-    if (!suggestedSlot) {
-      return res.status(400).json({
-        success: false,
-        message: 'Please provide a suggested slot',
-      })
-    }
-
-    const appointment = await Appointment.findById(req.params.id)
-
-    if (!appointment) {
-      return res.status(404).json({
-        success: false,
-        message: 'Appointment not found',
-      })
-    }
-
-    appointment.approvalStatus = 'rescheduled'
-    appointment.suggestedSlot = suggestedSlot
-    appointment.doctorResponse = message || 'Doctor has suggested a new time slot.'
-
-    await appointment.save()
-
-    res.json({
-      success: true,
-      message: 'Reschedule suggestion sent to patient.',
-      appointment,
-    })
-
-  } catch (error) {
-    res.status(500).json({ success: false, message: error.message })
-  }
-}
-
-// ── Cancel appointment ───────────────────────────
-// @route PUT /api/appointments/:id/cancel
-// @access Private (patient)
-const cancelAppointment = async (req, res) => {
-  try {
-    const appointment = await Appointment.findById(req.params.id)
-
-    if (!appointment) {
-      return res.status(404).json({
-        success: false,
-        message: 'Appointment not found',
-      })
-    }
-
-    if (appointment.user.toString() !== req.user._id.toString()) {
-      return res.status(401).json({
-        success: false,
-        message: 'Not authorized to cancel this appointment',
-      })
-    }
-
-    appointment.status = 'cancelled'
-    appointment.approvalStatus = 'rejected'
-    await appointment.save()
-
-    res.json({
-      success: true,
-      message: 'Appointment cancelled',
-      appointment,
-    })
-
-  } catch (error) {
-    res.status(500).json({ success: false, message: error.message })
-  }
-}
-
-// ── Get patient meetings (approved online) ───────
-// @route GET /api/appointments/meetings
-// @access Private
-const getMyMeetings = async (req, res) => {
-  try {
-    const meetings = await Appointment.find({
-      user: req.user._id,
-      appointmentType: 'online',
-      approvalStatus: 'approved',
-    })
-      .populate('doctor', 'name specialty hospital')
-      .sort({ createdAt: -1 })
-
-    res.json({
-      success: true,
-      count: meetings.length,
-      meetings,
-    })
-  } catch (error) {
-    res.status(500).json({ success: false, message: error.message })
-  }
-}
-
-// ── Get single appointment ───────────────────────
-// @route GET /api/appointments/:id
-// @access Private
-const getAppointmentById = async (req, res) => {
-  try {
-    const appointment = await Appointment.findById(req.params.id)
-      .populate('doctor', 'name specialty hospital area fee')
-      .populate('user', 'name email phone')
-
-    if (!appointment) {
-      return res.status(404).json({
-        success: false,
-        message: 'Appointment not found',
-      })
-    }
-
-    res.json({ success: true, appointment })
-  } catch (error) {
-    res.status(500).json({ success: false, message: error.message })
-  }
-}
-
-module.exports = {
-  bookAppointment,
-  getMyAppointments,
-  getDoctorAppointments,
-  approveAppointment,
-  rejectAppointment,
-  rescheduleAppointment,
-  cancelAppointment,
-  getMyMeetings,
-  getAppointmentById,
-}
+};

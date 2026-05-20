@@ -1,438 +1,553 @@
-import React, { useState, useEffect } from 'react'
-import { useAuth } from '../context/AuthContext'
-import { appointmentService } from '../services/api'
-import {
-  Calendar,
-  Clock,
-  CheckCircle2,
-  XCircle,
-  Video,
-  Bell,
-  Stethoscope,
-  User,
-  MapPin,
-  DollarSign,
-  Activity,
-} from 'lucide-react'
+// src/pages/DoctorDashboard.jsx
+import React, { useEffect, useState, useCallback } from 'react';
+import { useSocket } from '../context/SocketContext';
+import axios from 'axios';
 
-// ── Helper to get patient name ───────────────────
-function getPatientName(appointment) {
-  if (appointment.user && appointment.user.name) return appointment.user.name
-  if (appointment.patientName) return appointment.patientName
-  return 'Patient'
+const API =
+  (typeof import.meta !== 'undefined' && import.meta.env?.VITE_API_URL) ||
+  (typeof process !== 'undefined' && process.env?.REACT_APP_API_URL) ||
+  'http://localhost:5000';
+
+function getMediSyncUser() {
+  try {
+    const raw = localStorage.getItem('medisync_user');
+    return raw ? JSON.parse(raw) : null;
+  } catch { return null; }
 }
 
-// ── Appointment Card ─────────────────────────────
-function AppointmentCard(props) {
-  var appointment = props.appointment
-  var onApprove = props.onApprove
-  var onReject = props.onReject
+function getAuthHeader() {
+  const u = getMediSyncUser();
+  return u?.token ? { Authorization: `Bearer ${u.token}` } : {};
+}
 
-  var isOnline = appointment.appointmentType === 'online'
-  var patientName = getPatientName(appointment)
-  var initials = patientName.slice(0, 2).toUpperCase()
-  var approvalStatus = appointment.approvalStatus || 'pending'
+const STATUS_COLORS = {
+  pending:   { bg: '#FFF7ED', text: '#C2410C', border: '#FED7AA', label: 'Pending'   },
+  confirmed: { bg: '#F0FDF4', text: '#166534', border: '#BBF7D0', label: 'Confirmed' },
+  cancelled: { bg: '#FFF1F2', text: '#9F1239', border: '#FECDD3', label: 'Cancelled' },
+};
+
+const TYPE_COLORS = {
+  'Online':       { bg: '#EFF6FF', text: '#1D4ED8', border: '#BFDBFE' },
+  'In-Person':    { bg: '#F0FDF4', text: '#166534', border: '#BBF7D0' },
+  'Consultation': { bg: '#FAF5FF', text: '#7E22CE', border: '#E9D5FF' },
+};
+
+// ── Notification Toast ──────────────────────────────────────────────────────
+function NotificationToast({ notification, onDismiss }) {
+  useEffect(() => {
+    const t = setTimeout(onDismiss, 6000);
+    return () => clearTimeout(t);
+  }, [onDismiss]);
 
   return (
-    <div className="p-4 bg-white rounded-2xl border border-slate-100 hover:shadow-card transition-all duration-200">
-      <div className="flex items-start justify-between gap-4">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-gradient-primary flex items-center justify-center text-white font-bold font-display text-sm flex-shrink-0">
-            {initials}
-          </div>
-          <div>
-            <h4 className="font-semibold text-sm text-brand-text font-display">
-              {patientName}
-            </h4>
-            <p className="text-xs text-slate-500 font-body">{appointment.type || 'Consultation'}</p>
-            <div className="flex items-center gap-2 mt-1">
-              <div className="flex items-center gap-1 text-xs text-slate-500 font-body">
-                <Calendar size={11} className="text-primary-400" />
-                {appointment.date}
-              </div>
-              <div className="flex items-center gap-1 text-xs text-slate-500 font-body">
-                <Clock size={11} className="text-primary-400" />
-                {appointment.time}
-              </div>
-            </div>
-            <span
-              className={
-                'mt-1 inline-block text-xs font-semibold px-2 py-0.5 rounded-full ' +
-                (isOnline
-                  ? 'bg-secondary-50 text-secondary-600'
-                  : 'bg-slate-100 text-slate-600')
-              }
-            >
-              {isOnline ? 'Online' : 'In-Person'}
-            </span>
-          </div>
+    <div style={styles.toast}>
+      <div style={styles.toastIcon}>🔔</div>
+      <div style={styles.toastBody}>
+        <p style={styles.toastTitle}>{notification.message}</p>
+        {notification.appointment && (
+          <p style={styles.toastSub}>
+            {notification.appointment.time} -{' '}
+            {new Date(notification.appointment.date).toLocaleDateString('en-PK', {
+              day: 'numeric', month: 'short', year: 'numeric',
+            })}
+          </p>
+        )}
+      </div>
+      <button onClick={onDismiss} style={styles.toastClose}>✕</button>
+    </div>
+  );
+}
+
+// ── Meeting Link Modal ──────────────────────────────────────────────────────
+function MeetingLinkModal({ apptId, existingLink, onSave, onClose }) {
+  const [link, setLink] = useState(existingLink || '');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+
+  const handleSave = async () => {
+    const trimmed = link.trim();
+    if (!trimmed) { setError('Please enter a meeting link.'); return; }
+    if (!trimmed.startsWith('http://') && !trimmed.startsWith('https://')) {
+      setError('Link must start with http:// or https://');
+      return;
+    }
+    setSaving(true);
+    await onSave(apptId, trimmed);
+    setSaving(false);
+    onClose();
+  };
+
+  return (
+    <div style={styles.modalOverlay} onClick={onClose}>
+      <div style={styles.modal} onClick={e => e.stopPropagation()}>
+        <div style={styles.modalHeader}>
+          <p style={styles.modalTitle}>🔗 Set Meeting Link</p>
+          <button onClick={onClose} style={styles.modalClose}>✕</button>
+        </div>
+        <p style={styles.modalSub}>
+          Paste a Google Meet, Zoom, or any video call link. It will be sent to the patient instantly.
+        </p>
+        <input
+          type="url"
+          value={link}
+          onChange={e => { setLink(e.target.value); setError(''); }}
+          placeholder="https://meet.google.com/abc-defg-hij"
+          style={{ ...styles.linkInput, ...(error ? styles.linkInputError : {}) }}
+          autoFocus
+        />
+        {error && <p style={styles.inputError}>{error}</p>}
+
+        <div style={styles.quickFill}>
+          <span style={styles.quickLabel}>Quick fill:</span>
+          {[
+            { label: '📹 Google Meet', prefix: 'https://meet.google.com/' },
+            { label: '💻 Zoom',        prefix: 'https://zoom.us/j/'       },
+            { label: '🟦 Teams',       prefix: 'https://teams.microsoft.com/l/meetup-join/' },
+          ].map(q => (
+            <button key={q.label} style={styles.quickBtn} onClick={() => setLink(q.prefix)}>
+              {q.label}
+            </button>
+          ))}
         </div>
 
-        <div className="flex-shrink-0">
-          {approvalStatus === 'pending' ? (
-            <div className="flex gap-2">
-              <button
-                onClick={function () { onApprove(appointment._id) }}
-                className="flex items-center gap-1 px-3 py-1.5 bg-accent-50 text-accent-600 text-xs font-semibold rounded-lg hover:bg-accent-100 transition-colors font-body"
+        <div style={styles.modalActions}>
+          <button onClick={onClose} style={styles.modalCancel}>Cancel</button>
+          <button onClick={handleSave} disabled={saving} style={styles.modalSave}>
+            {saving ? 'Saving...' : '✅ Save & Notify Patient'}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ── Appointment Card ────────────────────────────────────────────────────────
+function AppointmentCard({ appt, onApprove, onDeny, onSetLink, isNew }) {
+  const [loading, setLoading] = useState(false);
+  const [showLinkModal, setShowLinkModal] = useState(false);
+  const sc = STATUS_COLORS[appt.status] || STATUS_COLORS.pending;
+  const tc = TYPE_COLORS[appt.type] || TYPE_COLORS['In-Person'];
+  const isOnline = appt.type === 'Online';
+
+  const handle = async (action) => {
+    setLoading(true);
+    await action();
+    setLoading(false);
+  };
+
+  return (
+    <div style={{ ...styles.card, ...(isNew ? styles.cardNew : {}), ...(isOnline ? styles.cardOnline : {}) }}>
+      {isNew && <span style={styles.newBadge}>NEW</span>}
+
+      {/* Patient info */}
+      <div style={styles.cardHeader}>
+        <div style={styles.avatar}>
+          {appt.patient?.name?.charAt(0).toUpperCase() || 'P'}
+        </div>
+        <div style={{ flex: 1 }}>
+          <p style={styles.patientName}>{appt.patient?.name || 'Patient'}</p>
+          <p style={styles.patientSub}>{appt.patient?.phone || appt.patient?.email || '-'}</p>
+        </div>
+        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 4 }}>
+          <span style={{ ...styles.statusBadge, background: sc.bg, color: sc.text, border: `1px solid ${sc.border}` }}>
+            {sc.label}
+          </span>
+          <span style={{ ...styles.typeBadge, background: tc.bg, color: tc.text, border: `1px solid ${tc.border}` }}>
+            {isOnline ? '🌐' : '🏥'} {appt.type}
+          </span>
+        </div>
+      </div>
+
+      {/* Details */}
+      <div style={styles.cardDetails}>
+        <Detail icon="📅" text={new Date(appt.date).toLocaleDateString('en-PK', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })} />
+        <Detail icon="🕐" text={appt.time} />
+        {appt.reason && <Detail icon="📋" text={appt.reason} />}
+      </div>
+
+      {/* Pending actions */}
+      {appt.status === 'pending' && (
+        <div style={styles.actions}>
+          <button
+            disabled={loading}
+            onClick={() => handle(() => onApprove(appt._id))}
+            style={{ ...styles.btn, ...styles.btnApprove }}
+          >
+            {loading ? '...' : '✓ Approve'}
+          </button>
+          <button
+            disabled={loading}
+            onClick={() => handle(() => onDeny(appt._id))}
+            style={{ ...styles.btn, ...styles.btnDeny }}
+          >
+            {loading ? '...' : '✕ Deny'}
+          </button>
+        </div>
+      )}
+
+      {/* Confirmed: meeting link section — shown for ALL confirmed, required for Online */}
+      {appt.status === 'confirmed' && (
+        <div style={styles.linkSection}>
+          {isOnline && !appt.meetingLink && (
+            <p style={styles.linkRequired}>⚠️ Meeting link required for online consultation</p>
+          )}
+          {appt.meetingLink ? (
+            <div style={styles.linkRow}>
+              <a
+                href={appt.meetingLink}
+                target="_blank"
+                rel="noreferrer"
+                style={styles.meetingLinkBtn}
               >
-                <CheckCircle2 size={13} />
-                Approve
-              </button>
+                🔗 Join Online Meeting
+              </a>
               <button
-                onClick={function () { onReject(appointment._id) }}
-                className="flex items-center gap-1 px-3 py-1.5 bg-red-50 text-red-500 text-xs font-semibold rounded-lg hover:bg-red-100 transition-colors font-body"
+                onClick={() => setShowLinkModal(true)}
+                style={styles.editLinkBtn}
+                title="Change link"
               >
-                <XCircle size={13} />
-                Reject
+                Edit
               </button>
             </div>
-          ) : approvalStatus === 'approved' ? (
-            <span className="badge bg-accent-50 text-accent-600 text-xs">
-              Approved
-            </span>
           ) : (
-            <span className="badge bg-red-50 text-red-500 text-xs">
-              Rejected
-            </span>
+            <button
+              onClick={() => setShowLinkModal(true)}
+              style={{ ...styles.addLinkBtn, ...(isOnline ? styles.addLinkBtnRequired : {}) }}
+            >
+              📎 Add Meeting Link {isOnline ? '(Required)' : '(Optional)'}
+            </button>
+          )}
+        </div>
+      )}
+
+      {showLinkModal && (
+        <MeetingLinkModal
+          apptId={appt._id}
+          existingLink={appt.meetingLink}
+          onSave={onSetLink}
+          onClose={() => setShowLinkModal(false)}
+        />
+      )}
+    </div>
+  );
+}
+
+function Detail({ icon, text }) {
+  return (
+    <span style={styles.detail}>
+      <span>{icon}</span> {text}
+    </span>
+  );
+}
+
+// ── Main Dashboard ──────────────────────────────────────────────────────────
+export default function DoctorDashboard() {
+  const { socket } = useSocket();
+
+  const [appointments, setAppointments]     = useState([]);
+  const [newIds, setNewIds]                 = useState(new Set());
+  const [toasts, setToasts]                 = useState([]);
+  const [activeTab, setActiveTab]           = useState('all');
+  const [loading, setLoading]               = useState(true);
+  const [unreadCount, setUnreadCount]       = useState(0);
+  const [showNotifPanel, setShowNotifPanel] = useState(false);
+  const [notifications, setNotifications]   = useState([]);
+
+  const fetchAppointments = useCallback(async () => {
+    try {
+      setLoading(true);
+      const res = await axios.get(`${API}/api/appointments/doctor`, {
+        headers: getAuthHeader(),
+      });
+      setAppointments(res.data.appointments || []);
+    } catch (err) {
+      console.error('Failed to fetch appointments:', err);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => { fetchAppointments(); }, [fetchAppointments]);
+
+  useEffect(() => {
+    if (!socket) return;
+
+    const handleNew = (data) => {
+      const appt = data.appointment;
+      setAppointments(prev => {
+        if (prev.find(a => a._id === appt._id)) return prev;
+        return [appt, ...prev];
+      });
+      setNewIds(prev => new Set(prev).add(appt._id));
+      setToasts(prev => [...prev, { id: Date.now(), ...data }]);
+      setNotifications(prev => [{ id: Date.now(), ...data }, ...prev]);
+      setUnreadCount(c => c + 1);
+      setTimeout(() => {
+        setNewIds(prev => { const s = new Set(prev); s.delete(appt._id); return s; });
+      }, 10000);
+    };
+
+    const handleStatusUpdate = (data) => {
+      const updated = data.appointment;
+      setAppointments(prev => prev.map(a => a._id === updated._id ? { ...a, ...updated } : a));
+      setNotifications(prev => [{ id: Date.now(), ...data }, ...prev]);
+    };
+
+    const handlePatientCancel = (data) => {
+      const updated = data.appointment;
+      setAppointments(prev => prev.map(a => a._id === updated._id ? { ...a, status: 'cancelled' } : a));
+      setToasts(prev => [...prev, { id: Date.now(), ...data }]);
+      setNotifications(prev => [{ id: Date.now(), ...data }, ...prev]);
+      setUnreadCount(c => c + 1);
+    };
+
+    socket.on('new_appointment',                  handleNew);
+    socket.on('appointment_status_updated',       handleStatusUpdate);
+    socket.on('appointment_cancelled_by_patient', handlePatientCancel);
+
+    return () => {
+      socket.off('new_appointment',                  handleNew);
+      socket.off('appointment_status_updated',       handleStatusUpdate);
+      socket.off('appointment_cancelled_by_patient', handlePatientCancel);
+    };
+  }, [socket]);
+
+  const handleApprove = async (id) => {
+    try {
+      const res = await axios.patch(
+        `${API}/api/appointments/${id}/status`,
+        { status: 'confirmed' },
+        { headers: getAuthHeader() }
+      );
+      setAppointments(prev => prev.map(a => a._id === id ? { ...a, ...res.data.appointment } : a));
+    } catch (err) {
+      alert('Failed to approve: ' + (err.response?.data?.message || err.message));
+    }
+  };
+
+  const handleDeny = async (id) => {
+    try {
+      await axios.patch(
+        `${API}/api/appointments/${id}/status`,
+        { status: 'cancelled' },
+        { headers: getAuthHeader() }
+      );
+      setAppointments(prev => prev.map(a => a._id === id ? { ...a, status: 'cancelled' } : a));
+    } catch (err) {
+      alert('Failed to deny: ' + (err.response?.data?.message || err.message));
+    }
+  };
+
+  const handleSetLink = async (id, meetingLink) => {
+    try {
+      const res = await axios.patch(
+        `${API}/api/appointments/${id}/status`,
+        { status: 'confirmed', meetingLink },
+        { headers: getAuthHeader() }
+      );
+      setAppointments(prev => prev.map(a => a._id === id ? { ...a, ...res.data.appointment } : a));
+      setToasts(prev => [...prev, {
+        id: Date.now(),
+        message: '✅ Meeting link saved! Patient has been notified.',
+        appointment: res.data.appointment,
+      }]);
+    } catch (err) {
+      alert('Failed to save link: ' + (err.response?.data?.message || err.message));
+    }
+  };
+
+  const filtered = appointments.filter(a => {
+    if (activeTab === 'all')       return true;
+    if (activeTab === 'pending')   return a.status === 'pending';
+    if (activeTab === 'confirmed') return a.status === 'confirmed';
+    if (activeTab === 'cancelled') return a.status === 'cancelled';
+    if (activeTab === 'online')    return a.type === 'Online';
+    return true;
+  });
+
+  const pendingCount = appointments.filter(a => a.status === 'pending').length;
+  const onlineCount  = appointments.filter(a => a.type === 'Online').length;
+
+  return (
+    <div style={styles.page}>
+
+      <div style={styles.toastContainer}>
+        {toasts.map((t) => (
+          <NotificationToast
+            key={t.id}
+            notification={t}
+            onDismiss={() => setToasts(prev => prev.filter(x => x.id !== t.id))}
+          />
+        ))}
+      </div>
+
+      <div style={styles.header}>
+        <div>
+          <h1 style={styles.heading}>Doctor Dashboard</h1>
+          <p style={styles.subheading}>
+            {appointments.length} total · {pendingCount} pending · {onlineCount} online
+          </p>
+        </div>
+
+        <div style={styles.bellWrap}>
+          <button
+            style={styles.bellBtn}
+            onClick={() => { setShowNotifPanel(p => !p); setUnreadCount(0); }}
+          >
+            🔔
+            {unreadCount > 0 && <span style={styles.bellBadge}>{unreadCount}</span>}
+          </button>
+
+          {showNotifPanel && (
+            <div style={styles.notifPanel}>
+              <p style={styles.notifTitle}>Notifications</p>
+              {notifications.length === 0 ? (
+                <p style={styles.notifEmpty}>No notifications yet.</p>
+              ) : (
+                notifications.slice(0, 20).map(n => (
+                  <div key={n.id} style={styles.notifItem}>
+                    <p style={styles.notifMsg}>{n.message}</p>
+                    <p style={styles.notifTime}>
+                      {n.timestamp ? new Date(n.timestamp).toLocaleTimeString('en-PK') : ''}
+                    </p>
+                  </div>
+                ))
+              )}
+            </div>
           )}
         </div>
       </div>
 
-      {approvalStatus === 'approved' && appointment.meetingLink ? (
-        <div className="mt-3 p-3 bg-secondary-50 rounded-xl flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <Video size={14} className="text-secondary-600" />
-            <span className="text-xs font-semibold text-secondary-700 font-body">
-              Meeting Ready
-            </span>
-          </div>
-          <a
-            href={appointment.meetingLink}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="text-xs font-semibold text-secondary-600 hover:underline font-body"
+      <div style={styles.tabs}>
+        {[
+          { key: 'all',       label: 'All'       },
+          { key: 'pending',   label: 'Pending'   },
+          { key: 'confirmed', label: 'Confirmed' },
+          { key: 'online',    label: '🌐 Online' },
+          { key: 'cancelled', label: 'Cancelled' },
+        ].map(({ key, label }) => (
+          <button
+            key={key}
+            onClick={() => setActiveTab(key)}
+            style={{ ...styles.tab, ...(activeTab === key ? styles.tabActive : {}) }}
           >
-            Join Meeting
-          </a>
-        </div>
-      ) : null}
-
-      {appointment.notes ? (
-        <div className="mt-3 p-2 bg-slate-50 rounded-lg">
-          <p className="text-xs text-slate-600 font-body">
-            <strong>Patient note:</strong> {appointment.notes}
-          </p>
-        </div>
-      ) : null}
-    </div>
-  )
-}
-
-// ── Main Doctor Dashboard ────────────────────────
-export default function DoctorDashboardPage() {
-  var authData = useAuth()
-  var user = authData.user
-
-  var appointmentsState = useState([])
-  var appointments = appointmentsState[0]
-  var setAppointments = appointmentsState[1]
-
-  var loadingState = useState(true)
-  var loading = loadingState[0]
-  var setLoading = loadingState[1]
-
-  var activeTabState = useState('pending')
-  var activeTab = activeTabState[0]
-  var setActiveTab = activeTabState[1]
-
-  var displayName = user ? user.name : 'Doctor'
-  var initials = displayName.slice(0, 2).toUpperCase()
-
-  function fetchAppointments() {
-    setLoading(true)
-    appointmentService.getMyAppointments()
-      .then(function (res) {
-        setAppointments(res.data.appointments || [])
-      })
-      .catch(function (err) {
-        console.error('Failed to load appointments:', err.message)
-      })
-      .finally(function () {
-        setLoading(false)
-      })
-  }
-
-  useEffect(function () {
-    fetchAppointments()
-  }, [])
-
-  function handleApprove(id) {
-    appointmentService.approve(id)
-      .then(function () {
-        alert('Appointment approved! Meeting link generated.')
-        fetchAppointments()
-      })
-      .catch(function (err) {
-        alert('Failed to approve: ' + err.message)
-      })
-  }
-
-  function handleReject(id) {
-    appointmentService.reject(id)
-      .then(function () {
-        alert('Appointment rejected.')
-        fetchAppointments()
-      })
-      .catch(function (err) {
-        alert('Failed to reject: ' + err.message)
-      })
-  }
-
-  var pending = appointments.filter(function (a) {
-    return a.approvalStatus === 'pending'
-  })
-  var approved = appointments.filter(function (a) {
-    return a.approvalStatus === 'approved'
-  })
-  var rejected = appointments.filter(function (a) {
-    return a.approvalStatus === 'rejected'
-  })
-
-  var filtered = appointments
-  if (activeTab === 'pending') filtered = pending
-  else if (activeTab === 'approved') filtered = approved
-  else if (activeTab === 'rejected') filtered = rejected
-
-  var tabs = [
-    { key: 'pending', label: 'Pending (' + pending.length + ')' },
-    { key: 'approved', label: 'Approved (' + approved.length + ')' },
-    { key: 'rejected', label: 'Rejected (' + rejected.length + ')' },
-  ]
-
-  var stats = [
-    {
-      label: 'Pending',
-      value: pending.length,
-      color: 'from-amber-500 to-orange-500',
-      icon: Clock,
-    },
-    {
-      label: 'Approved',
-      value: approved.length,
-      color: 'from-accent-500 to-accent-600',
-      icon: CheckCircle2,
-    },
-    {
-      label: 'Total',
-      value: appointments.length,
-      color: 'from-primary-500 to-secondary-500',
-      icon: Calendar,
-    },
-  ]
-
-  return (
-    <div className="min-h-screen bg-brand-bg">
-
-      {/* Header */}
-      <div className="bg-gradient-to-br from-secondary-700 via-secondary-600 to-primary-600 pt-8 pb-28 px-4">
-        <div className="max-w-5xl mx-auto">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-4">
-              <div className="w-14 h-14 rounded-2xl bg-white/20 backdrop-blur-sm flex items-center justify-center text-white font-bold font-display text-xl border border-white/30">
-                {initials}
-              </div>
-              <div>
-                <p className="text-white/70 text-sm font-body">Doctor Dashboard</p>
-                <h1 className="font-display font-bold text-2xl text-white">{displayName}</h1>
-              </div>
-            </div>
-
-            {pending.length > 0 ? (
-              <div className="flex items-center gap-2 px-4 py-2 bg-red-500 rounded-xl">
-                <Bell size={16} className="text-white" />
-                <span className="text-white text-sm font-semibold font-body">
-                  {pending.length} pending
-                </span>
-              </div>
-            ) : null}
-          </div>
-        </div>
-      </div>
-
-      <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 -mt-20 pb-16">
-
-        {/* Stats */}
-        <div className="grid grid-cols-3 gap-4 mb-8">
-          {stats.map(function (stat) {
-            var Icon = stat.icon
-            return (
-              <div
-                key={stat.label}
-                className="bg-white rounded-2xl p-5 shadow-card border border-slate-100 hover:-translate-y-1 transition-transform duration-300 group"
-              >
-                <div
-                  className={
-                    'w-10 h-10 rounded-xl bg-gradient-to-br ' +
-                    stat.color +
-                    ' flex items-center justify-center mb-3 group-hover:scale-110 transition-transform'
-                  }
-                >
-                  <Icon size={18} className="text-white" />
-                </div>
-                <p className="font-display font-bold text-2xl text-brand-text">
-                  {stat.value}
-                </p>
-                <p className="text-xs text-slate-500 font-body mt-0.5">
-                  {stat.label} Appointments
-                </p>
-              </div>
-            )
-          })}
-        </div>
-
-        {/* Appointment Requests Section */}
-        <div className="bg-white rounded-2xl shadow-card border border-slate-100 overflow-hidden">
-
-          {/* Header */}
-          <div className="flex items-center justify-between p-6 border-b border-slate-50">
-            <div className="flex items-center gap-3">
-              <div className="w-9 h-9 rounded-xl bg-primary-100 flex items-center justify-center">
-                <Bell size={16} className="text-primary-600" />
-              </div>
-              <h2 className="font-display font-semibold text-lg text-brand-text">
-                Appointment Requests
-              </h2>
-              {pending.length > 0 ? (
-                <span className="w-6 h-6 rounded-full bg-red-500 text-white text-xs font-bold flex items-center justify-center">
-                  {pending.length}
-                </span>
-              ) : null}
-            </div>
-            <button
-              onClick={fetchAppointments}
-              className="text-xs font-semibold text-primary-600 bg-primary-50 px-3 py-1.5 rounded-lg hover:bg-primary-100 transition-colors font-body"
-            >
-              Refresh
-            </button>
-          </div>
-
-          {/* Tabs */}
-          <div className="flex gap-1 p-2 bg-slate-50 mx-6 mt-4 rounded-xl">
-            {tabs.map(function (tab) {
-              return (
-                <button
-                  key={tab.key}
-                  onClick={function () { setActiveTab(tab.key) }}
-                  className={
-                    'flex-1 py-2 px-3 text-xs font-semibold rounded-lg transition-all duration-200 font-body ' +
-                    (activeTab === tab.key
-                      ? 'bg-white text-primary-600 shadow-sm'
-                      : 'text-slate-500 hover:text-slate-700')
-                  }
-                >
-                  {tab.label}
-                </button>
-              )
-            })}
-          </div>
-
-          {/* List */}
-          <div className="p-6 flex flex-col gap-3">
-            {loading ? (
-              <div className="text-center py-10">
-                <div className="w-8 h-8 border-2 border-primary-200 border-t-primary-600 rounded-full animate-spin mx-auto mb-3" />
-                <p className="text-slate-500 text-sm font-body">Loading appointments...</p>
-              </div>
-            ) : filtered.length === 0 ? (
-              <div className="text-center py-10">
-                <Calendar size={40} className="text-slate-200 mx-auto mb-3" />
-                <p className="text-slate-500 text-sm font-body font-semibold">
-                  No {activeTab} appointments
-                </p>
-                <p className="text-slate-400 text-xs font-body mt-1">
-                  {activeTab === 'pending'
-                    ? 'New appointment requests will appear here'
-                    : 'Nothing to show in this category'}
-                </p>
-              </div>
-            ) : (
-              filtered.map(function (apt) {
-                return (
-                  <AppointmentCard
-                    key={apt._id || apt.id}
-                    appointment={apt}
-                    onApprove={handleApprove}
-                    onReject={handleReject}
-                  />
-                )
-              })
+            {label}
+            {key === 'pending' && pendingCount > 0 && (
+              <span style={styles.tabBadge}>{pendingCount}</span>
             )}
-          </div>
-        </div>
-
-        {/* Doctor Profile Info */}
-        {user && user.doctorProfile ? (
-          <div className="mt-6 bg-white rounded-2xl shadow-card border border-slate-100 p-6">
-            <h3 className="font-display font-semibold text-lg text-brand-text mb-5">
-              Your Profile
-            </h3>
-            <div className="grid sm:grid-cols-2 gap-4">
-              {[
-                {
-                  icon: Stethoscope,
-                  label: 'Specialty',
-                  value: user.doctorProfile.specialty || 'Not set',
-                  color: 'text-primary-500',
-                  bg: 'bg-primary-50',
-                },
-                {
-                  icon: MapPin,
-                  label: 'Area',
-                  value: user.doctorProfile.area || 'Not set',
-                  color: 'text-secondary-500',
-                  bg: 'bg-secondary-50',
-                },
-                {
-                  icon: DollarSign,
-                  label: 'Consultation Fee',
-                  value: user.doctorProfile.consultationFee
-                    ? 'Rs. ' + user.doctorProfile.consultationFee
-                    : 'Not set',
-                  color: 'text-accent-500',
-                  bg: 'bg-accent-50',
-                },
-                {
-                  icon: Activity,
-                  label: 'Experience',
-                  value: user.doctorProfile.experience
-                    ? user.doctorProfile.experience + ' years'
-                    : 'Not set',
-                  color: 'text-amber-500',
-                  bg: 'bg-amber-50',
-                },
-              ].map(function (item) {
-                var Icon = item.icon
-                return (
-                  <div
-                    key={item.label}
-                    className={'flex items-start gap-3 p-4 rounded-xl ' + item.bg}
-                  >
-                    <div className="w-9 h-9 rounded-xl bg-white flex items-center justify-center flex-shrink-0">
-                      <Icon size={16} className={item.color} />
-                    </div>
-                    <div>
-                      <p className="text-xs text-slate-500 font-body">{item.label}</p>
-                      <p className="text-sm font-semibold text-brand-text font-body">
-                        {item.value}
-                      </p>
-                    </div>
-                  </div>
-                )
-              })}
-            </div>
-          </div>
-        ) : null}
+            {key === 'online' && onlineCount > 0 && (
+              <span style={styles.tabBadge}>{onlineCount}</span>
+            )}
+          </button>
+        ))}
       </div>
+
+      {loading ? (
+        <div style={styles.loadingWrap}>
+          <div style={styles.spinner} />
+          <p>Loading appointments...</p>
+        </div>
+      ) : filtered.length === 0 ? (
+        <div style={styles.empty}>
+          <p style={{ fontSize: 48 }}>📭</p>
+          <p>No {activeTab !== 'all' ? activeTab : ''} appointments found.</p>
+        </div>
+      ) : (
+        <div style={styles.grid}>
+          {filtered.map(appt => (
+            <AppointmentCard
+              key={appt._id}
+              appt={appt}
+              onApprove={handleApprove}
+              onDeny={handleDeny}
+              onSetLink={handleSetLink}
+              isNew={newIds.has(appt._id)}
+            />
+          ))}
+        </div>
+      )}
     </div>
-  )
+  );
 }
+
+// ─── Styles ──────────────────────────────────────────────────────────────────
+const styles = {
+  page:             { fontFamily: 'system-ui, sans-serif', padding: '24px', maxWidth: 1100, margin: '0 auto', position: 'relative' },
+  header:           { display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 24 },
+  heading:          { fontSize: 26, fontWeight: 700, margin: 0, color: '#0f172a' },
+  subheading:       { fontSize: 14, color: '#64748b', margin: '4px 0 0' },
+
+  bellWrap:         { position: 'relative' },
+  bellBtn:          { background: '#f1f5f9', border: 'none', borderRadius: 12, padding: '10px 14px', fontSize: 20, cursor: 'pointer', position: 'relative' },
+  bellBadge:        { position: 'absolute', top: 4, right: 4, background: '#ef4444', color: '#fff', borderRadius: '50%', fontSize: 10, width: 18, height: 18, display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 700 },
+
+  notifPanel:       { position: 'absolute', right: 0, top: 52, width: 320, background: '#fff', borderRadius: 16, boxShadow: '0 8px 32px rgba(0,0,0,0.15)', zIndex: 999, overflow: 'hidden' },
+  notifTitle:       { fontWeight: 700, fontSize: 15, padding: '14px 16px 8px', borderBottom: '1px solid #f1f5f9', margin: 0 },
+  notifEmpty:       { padding: 16, color: '#94a3b8', fontSize: 14 },
+  notifItem:        { padding: '12px 16px', borderBottom: '1px solid #f8fafc' },
+  notifMsg:         { margin: 0, fontSize: 13, color: '#1e293b' },
+  notifTime:        { margin: '4px 0 0', fontSize: 11, color: '#94a3b8' },
+
+  tabs:             { display: 'flex', gap: 8, marginBottom: 24, flexWrap: 'wrap' },
+  tab:              { padding: '8px 18px', borderRadius: 20, border: '1px solid #e2e8f0', background: '#f8fafc', cursor: 'pointer', fontSize: 14, color: '#475569', fontWeight: 500, display: 'flex', alignItems: 'center', gap: 6 },
+  tabActive:        { background: '#0ea5e9', color: '#fff', border: '1px solid #0ea5e9' },
+  tabBadge:         { background: '#ef4444', color: '#fff', borderRadius: 10, fontSize: 11, padding: '1px 7px', fontWeight: 700 },
+
+  grid:             { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))', gap: 20 },
+
+  card:             { background: '#fff', borderRadius: 20, padding: 20, boxShadow: '0 2px 12px rgba(0,0,0,0.07)', border: '1px solid #f1f5f9', position: 'relative' },
+  cardNew:          { border: '2px solid #0ea5e9', boxShadow: '0 0 0 4px rgba(14,165,233,0.1)' },
+  cardOnline:       { borderLeft: '4px solid #1D4ED8' },
+  newBadge:         { position: 'absolute', top: -10, left: 16, background: '#0ea5e9', color: '#fff', fontSize: 10, fontWeight: 700, padding: '2px 10px', borderRadius: 10, letterSpacing: 1 },
+
+  cardHeader:       { display: 'flex', alignItems: 'center', gap: 12, marginBottom: 14 },
+  avatar:           { width: 44, height: 44, borderRadius: '50%', background: 'linear-gradient(135deg,#0ea5e9,#6366f1)', color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 700, fontSize: 18, flexShrink: 0 },
+  patientName:      { margin: 0, fontWeight: 600, fontSize: 15, color: '#0f172a' },
+  patientSub:       { margin: '2px 0 0', fontSize: 12, color: '#94a3b8' },
+  statusBadge:      { padding: '3px 10px', borderRadius: 20, fontSize: 11, fontWeight: 600 },
+  typeBadge:        { padding: '3px 10px', borderRadius: 20, fontSize: 11, fontWeight: 600 },
+
+  cardDetails:      { display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 16 },
+  detail:           { fontSize: 13, color: '#475569', display: 'flex', alignItems: 'center', gap: 6 },
+
+  actions:          { display: 'flex', gap: 10 },
+  btn:              { flex: 1, padding: '10px 0', borderRadius: 12, border: 'none', fontWeight: 600, fontSize: 14, cursor: 'pointer' },
+  btnApprove:       { background: '#f0fdf4', color: '#166534' },
+  btnDeny:          { background: '#fff1f2', color: '#9f1239' },
+
+  linkSection:      { marginTop: 12 },
+  linkRequired:     { fontSize: 12, color: '#B45309', background: '#FFFBEB', border: '1px solid #FDE68A', borderRadius: 8, padding: '6px 10px', marginBottom: 8 },
+  linkRow:          { display: 'flex', gap: 8, alignItems: 'center' },
+  meetingLinkBtn:   { flex: 1, display: 'block', textAlign: 'center', padding: '10px 0', background: '#eff6ff', color: '#1d4ed8', borderRadius: 10, fontWeight: 700, fontSize: 13, textDecoration: 'none', border: '1px solid #bfdbfe' },
+  editLinkBtn:      { padding: '8px 14px', background: '#f1f5f9', border: 'none', borderRadius: 10, fontSize: 12, fontWeight: 600, color: '#475569', cursor: 'pointer' },
+  addLinkBtn:       { width: '100%', padding: '10px 0', background: '#f0f9ff', color: '#0369a1', border: '2px dashed #bae6fd', borderRadius: 10, fontWeight: 600, fontSize: 13, cursor: 'pointer' },
+  addLinkBtnRequired:{ background: '#FFF7ED', color: '#C2410C', border: '2px dashed #FED7AA' },
+
+  modalOverlay:     { position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)', zIndex: 9999, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20 },
+  modal:            { background: '#fff', borderRadius: 24, padding: 28, width: '100%', maxWidth: 460, boxShadow: '0 24px 64px rgba(0,0,0,0.2)' },
+  modalHeader:      { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 },
+  modalTitle:       { margin: 0, fontWeight: 700, fontSize: 18, color: '#0f172a' },
+  modalClose:       { background: '#f1f5f9', border: 'none', borderRadius: 8, padding: '4px 10px', cursor: 'pointer', fontSize: 14, color: '#64748b' },
+  modalSub:         { fontSize: 13, color: '#64748b', margin: '0 0 16px' },
+  linkInput:        { width: '100%', padding: '12px 14px', borderRadius: 12, border: '1.5px solid #e2e8f0', fontSize: 14, outline: 'none', boxSizing: 'border-box', marginBottom: 4 },
+  linkInputError:   { border: '1.5px solid #fca5a5' },
+  inputError:       { fontSize: 12, color: '#ef4444', margin: '0 0 8px' },
+  quickFill:        { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', margin: '12px 0 20px' },
+  quickLabel:       { fontSize: 12, color: '#94a3b8', fontWeight: 500 },
+  quickBtn:         { padding: '5px 12px', borderRadius: 20, border: '1px solid #e2e8f0', background: '#f8fafc', fontSize: 12, cursor: 'pointer', color: '#475569', fontWeight: 500 },
+  modalActions:     { display: 'flex', gap: 10 },
+  modalCancel:      { flex: 1, padding: '11px 0', borderRadius: 12, border: '1px solid #e2e8f0', background: '#f8fafc', color: '#64748b', fontWeight: 600, fontSize: 14, cursor: 'pointer' },
+  modalSave:        { flex: 2, padding: '11px 0', borderRadius: 12, border: 'none', background: '#0ea5e9', color: '#fff', fontWeight: 700, fontSize: 14, cursor: 'pointer' },
+
+  loadingWrap:      { textAlign: 'center', padding: 60, color: '#94a3b8' },
+  spinner:          { width: 36, height: 36, border: '3px solid #e2e8f0', borderTop: '3px solid #0ea5e9', borderRadius: '50%', margin: '0 auto 12px' },
+  empty:            { textAlign: 'center', padding: 60, color: '#94a3b8' },
+
+  toastContainer:   { position: 'fixed', top: 24, right: 24, zIndex: 9999, display: 'flex', flexDirection: 'column', gap: 10, maxWidth: 360 },
+  toast:            { background: '#0f172a', color: '#f8fafc', borderRadius: 16, padding: '14px 16px', display: 'flex', alignItems: 'flex-start', gap: 12, boxShadow: '0 8px 32px rgba(0,0,0,0.25)' },
+  toastIcon:        { fontSize: 22, flexShrink: 0 },
+  toastBody:        { flex: 1 },
+  toastTitle:       { margin: 0, fontWeight: 600, fontSize: 14 },
+  toastSub:         { margin: '4px 0 0', fontSize: 12, color: '#94a3b8' },
+  toastClose:       { background: 'none', border: 'none', color: '#94a3b8', cursor: 'pointer', fontSize: 16, padding: 0 },
+};

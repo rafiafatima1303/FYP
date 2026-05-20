@@ -1,70 +1,66 @@
 import axios from 'axios'
 
-// ── Base axios instance ──────────────────────────
 const api = axios.create({
-  baseURL: import.meta.env.VITE_API_URL || 'http://localhost:5000/api',
-  timeout: 10000,
+  baseURL: 'http://localhost:5000/api', 
+  timeout: 8000,
   headers: {
     'Content-Type': 'application/json',
   },
 })
 
-// ── Attach token to every request ───────────────
+// ── REQUEST INTERCEPTOR ───────────────────────────────────────────────────
+// Automatically attaches the bearer token from localStorage to secure endpoints
 api.interceptors.request.use(
   (config) => {
     try {
-      const user = JSON.parse(localStorage.getItem('medisync_user') || '{}')
-      if (user && user.token) {
-        config.headers.Authorization = 'Bearer ' + user.token
+      const savedUser = localStorage.getItem('medisync_user')
+      if (savedUser) {
+        const parsed = JSON.parse(savedUser)
+        if (parsed?.token) {
+          config.headers.Authorization = `Bearer ${parsed.token}`
+        }
       }
-    } catch (e) {
-      // ignore
+    } catch (error) {
+      console.error('API client interceptor failure:', error)
     }
     return config
   },
   (error) => Promise.reject(error)
 )
 
-// ── Handle 401 unauthorized ──────────────────────
-api.interceptors.response.use(
-  (response) => response,
-  (error) => {
-    if (error.response && error.response.status === 401) {
-      localStorage.removeItem('medisync_user')
-      window.location.href = '/login'
-    }
-    return Promise.reject(error)
-  }
-)
-
-// ── Auth Services ────────────────────────────────
+// ── 1. AUTH SERVICES ────────────────────────────────────────────────────────
 export const authService = {
   login: (credentials) => api.post('/auth/login', credentials),
   register: (data) => api.post('/auth/register', data),
   registerDoctor: (data) => api.post('/auth/register-doctor', data),
 }
 
-// ── Doctor Services ──────────────────────────────
+// ── 2. DOCTOR / MARKETPLACE SERVICES (CONSOLIDATED) ─────────────────────────
 export const doctorService = {
   getAll: (params) => api.get('/doctors', { params }),
   getById: (id) => api.get('/doctors/' + id),
+  getRecommendations: (params) => api.get('/recommendations', { params }),
+  updateProfile: (data) => api.put('/doctors/profile/update', data), 
 }
 
-// ── Appointment Services ─────────────────────────
+// ── 3. APPOINTMENT SERVICES ────────────────────────────────────────────────
+// Inside your frontend src/services/api.js file:
+
 export const appointmentService = {
+  // Dispatches patient data configurations payload onto backend ports
   book: (data) => api.post('/appointments', data),
-  getMyAppointments: (params) => api.get('/appointments/my', { params }),
-  getDoctorAppointments: (params) => api.get('/appointments/doctor', { params }),
-  cancel: (id) => api.put('/appointments/' + id + '/cancel'),
-  approve: (id, data) => api.put('/appointments/' + id + '/approve', data || {}),
-  reject: (id, data) => api.put('/appointments/' + id + '/reject', data || {}),
-  reschedule: (id, data) => api.put('/appointments/' + id + '/reschedule', data),
-  getMeetings: () => api.get('/appointments/meetings'),
+  
+  // Fetches appointment logs history for the logged-in patient account
+  getMyAppointments: () => api.get('/appointments/my'),
+  
+  // Fetches consultation data queues explicitly targeting the logged-in doctor session
+  getDoctorAppointments: () => api.get('/appointments/doctor'), // ◄ Secure Token Interceptor maps user attributes seamlessly!
+  
+  // Doctor approval state transitions modifiers containing optional video link injections
+  approve: (id, data) => api.patch(`/appointments/${id}/status`, data),
+  
+  // Patient self-cancellation mutation endpoint trigger hook
+  cancel: (id) => api.put(`/appointments/${id}/cancel`),
 }
 
-// ── Recommendation Services ──────────────────────
-export const recommendationService = {
-  get: (params) => api.get('/recommendations', { params }),
-}
-
-export default api
+export default api;

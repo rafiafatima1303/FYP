@@ -1,31 +1,26 @@
-const express = require('express')
-const router = express.Router()
+const express = require('express');
+const router = express.Router();
+const { protect, doctorOnly, patientOnly } = require('../middleware/authMiddleware');
+
 const {
-  bookAppointment,
-  getMyAppointments,
+  createAppointment,
   getDoctorAppointments,
-  approveAppointment,
-  rejectAppointment,
-  rescheduleAppointment,
-  cancelAppointment,
-  getMyMeetings,
+  getPatientAppointments,
   getAppointmentById,
-} = require('../controllers/appointmentController')
-const { protect } = require('../middleware/authMiddleware')
+  updateAppointmentStatus,
+  patientCancelAppointment,
+  deleteAppointment,
+} = require('../controllers/appointmentController');
 
-// Patient routes
-router.post('/', protect, bookAppointment)
-router.get('/my', protect, getMyAppointments)
-router.get('/meetings', protect, getMyMeetings)
-router.put('/:id/cancel', protect, cancelAppointment)
+// ── Static routes FIRST (before any /:id wildcards) ───────────────────────
+router.post('/',        protect, patientOnly, createAppointment);
+router.get('/my',       protect, patientOnly, getPatientAppointments);
+router.get('/doctor',   protect, doctorOnly,  getDoctorAppointments);
 
-// Doctor routes
-router.get('/doctor', protect, getDoctorAppointments)
-router.put('/:id/approve', protect, approveAppointment)
-router.put('/:id/reject', protect, rejectAppointment)
-router.put('/:id/reschedule', protect, rescheduleAppointment)
+// ── Wildcard param routes LAST ─────────────────────────────────────────────
+router.get('/:id',             protect, getAppointmentById);
+router.patch('/:id/status',    protect, updateAppointmentStatus);
+router.put('/:id/cancel',      protect, patientOnly, patientCancelAppointment); // ✅ fixed
+router.delete('/:id',          protect, deleteAppointment);
 
-// Single appointment
-router.get('/:id', protect, getAppointmentById)
-
-module.exports = router
+module.exports = router;

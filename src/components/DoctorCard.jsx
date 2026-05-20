@@ -2,6 +2,7 @@ import React from 'react'
 import { Link } from 'react-router-dom'
 import { Star, MapPin, Clock, ChevronRight, Briefcase } from 'lucide-react'
 
+
 export default function DoctorCard({ doctor, variant = 'default' }) {
   if (!doctor) return null
 

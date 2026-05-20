@@ -15,6 +15,7 @@ export function AuthProvider({ children }) {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState(null)
 
+  // ── 1. PATIENT / GENERAL LOGIN ─────────────────────────────────────────────
   const login = useCallback(async (email, password) => {
     setLoading(true)
     setError(null)
@@ -36,6 +37,7 @@ export function AuthProvider({ children }) {
     }
   }, [])
 
+  // ── 2. PATIENT SIGNUP ──────────────────────────────────────────────────────
   const register = useCallback(async (formData) => {
     setLoading(true)
     setError(null)
@@ -62,6 +64,29 @@ export function AuthProvider({ children }) {
     }
   }, [])
 
+  // ── 3. PRACTITIONER ONBOARDING (ALIGNED & ADDED) ───────────────────────────
+  const registerDoctor = useCallback(async (doctorPayload) => {
+    setLoading(true)
+    setError(null)
+    try {
+      const res = await authService.registerDoctor(doctorPayload)
+      const userData = {
+        ...res.data.user,
+        token: res.data.token,
+      }
+      setUser(userData)
+      localStorage.setItem('medisync_user', JSON.stringify(userData))
+      return { success: true }
+    } catch (err) {
+      const message = err.response?.data?.message || 'Doctor onboarding failed'
+      setError(message)
+      return { success: false, error: message }
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
+  // ── 4. LOGOUT & UTILITIES ──────────────────────────────────────────────────
   const logout = useCallback(() => {
     setUser(null)
     localStorage.removeItem('medisync_user')
@@ -71,8 +96,14 @@ export function AuthProvider({ children }) {
 
   return (
     <AuthContext.Provider value={{
-      user, loading, error,
-      login, register, logout, clearError,
+      user, 
+      loading, 
+      error,
+      login, 
+      register, 
+      registerDoctor, // ◄ Exported safely to fix form runtime dropouts!
+      logout, 
+      clearError,
       isAuthenticated: !!user
     }}>
       {children}

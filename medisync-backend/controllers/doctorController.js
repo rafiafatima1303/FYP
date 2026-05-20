@@ -7,10 +7,8 @@ const getDoctors = async (req, res) => {
   try {
     const { search, specialty, area, availableToday, sort } = req.query;
 
-    // Build filter object
     let filter = {};
 
-    // Search by name or hospital
     if (search) {
       filter.$or = [
         { name: { $regex: search, $options: 'i' } },
@@ -20,28 +18,26 @@ const getDoctors = async (req, res) => {
       ];
     }
 
-    // Filter by specialty
-    if (specialty && specialty !== 'All') {
+    // Safely filters out global placeholder options before running the query
+    if (specialty && specialty !== 'All' && specialty !== 'All Specialties') {
       filter.specialty = specialty;
     }
 
-    // Filter by area
-    if (area && area !== 'All') {
+    // Safely filters out global placeholder options before running the query
+    if (area && area !== 'All' && area !== 'All Areas') {
       filter.area = area;
     }
 
-    // Filter available today
-    if (availableToday === 'true') {
+    if (availableToday === 'true' || availableToday === true) {
       filter.availableToday = true;
     }
 
-    // Sort options
     let sortOption = {};
     if (sort === 'rating') sortOption = { rating: -1 };
     else if (sort === 'fee_low') sortOption = { fee: 1 };
     else if (sort === 'fee_high') sortOption = { fee: -1 };
     else if (sort === 'experience') sortOption = { experience: -1 };
-    else sortOption = { rating: -1 }; // default
+    else sortOption = { rating: -1 };
 
     const doctors = await Doctor.find(filter).sort(sortOption);
 
@@ -56,37 +52,24 @@ const getDoctors = async (req, res) => {
   }
 };
 
-// @desc    Get single doctor by ID
-// @route   GET /api/doctors/:id
-// @access  Public
 const getDoctorById = async (req, res) => {
   try {
     const doctor = await Doctor.findById(req.params.id);
-
     if (!doctor) {
-      return res.status(404).json({
-        success: false,
-        message: 'Doctor not found',
-      });
+      return res.status(404).json({ success: false, message: 'Doctor not found' });
     }
-
     res.json({ success: true, doctor });
-
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
   }
 };
 
-// @desc    Get recommended doctors
-// @route   GET /api/doctors/recommendations
-// @access  Public
 const getRecommendations = async (req, res) => {
   try {
     const { specialty, limit = 4 } = req.query;
-
     let filter = { rating: { $gte: 4.5 } };
 
-    if (specialty) {
+    if (specialty && specialty !== 'All' && specialty !== 'All Specialties') {
       filter.specialty = specialty;
     }
 
@@ -95,15 +78,11 @@ const getRecommendations = async (req, res) => {
       .limit(Number(limit));
 
     res.json({ success: true, count: doctors.length, doctors });
-
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
   }
 };
 
-// @desc    Add a new doctor (admin only)
-// @route   POST /api/doctors
-// @access  Private
 const addDoctor = async (req, res) => {
   try {
     const doctor = await Doctor.create(req.body);
@@ -112,5 +91,44 @@ const addDoctor = async (req, res) => {
     res.status(500).json({ success: false, message: error.message });
   }
 };
+// @desc    Update doctor profile properties (Slots, Fee, Availability)
+// @route   PUT /api/doctors/profile/update
+// @access  Private (Doctor Only)
+const updateDoctorProfile = async (req, res) => {
+  try {
+    const doctorId = req.user._id;
+    const { slots, fee, hospital, availableToday } = req.body;
 
-module.exports = { getDoctors, getDoctorById, getRecommendations, addDoctor };
+    const updateFields = {};
+    if (slots) updateFields.slots = slots;
+    if (fee) updateFields.fee = Number(fee);
+    if (hospital) updateFields.hospital = hospital;
+    if (typeof availableToday !== 'undefined') updateFields.availableToday = availableToday;
+
+    const updatedDoctor = await Doctor.findOneAndUpdate(
+      { userId: doctorId },
+      { $set: updateFields },
+      { new: true, runValidators: true }
+    );
+
+    if (!updatedDoctor) {
+      return res.status(404).json({ success: false, message: 'Practitioner profile document not found.' });
+    }
+
+    res.json({
+      success: true,
+      message: 'Practice management settings synced successfully!',
+      doctor: updatedDoctor
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+module.exports = { 
+  getDoctors, 
+  getDoctorById, 
+  getRecommendations, 
+  addDoctor,
+  updateDoctorProfile // ◄ Added
+};

@@ -1,16 +1,14 @@
-const express = require('express')
-const router = express.Router()
-const {
-  registerUser,
-  registerDoctor,
-  loginUser,
-  getMe,
-} = require('../controllers/authController')
-const { protect } = require('../middleware/authMiddleware')
+const express = require('express');
+const router = express.Router();
+const { registerUser, registerDoctor, loginUser, getMe } = require('../controllers/authController');
+const { protect } = require('../middleware/authMiddleware');
 
-router.post('/register', registerUser)
-router.post('/register-doctor', registerDoctor)
-router.post('/login', loginUser)
-router.get('/me', protect, getMe)
+// Public Guest Authentication Endpoints
+router.post('/register', registerUser);
+router.post('/register-doctor', registerDoctor);
+router.post('/login', loginUser);
 
-module.exports = router
+// Protected Account Integrity Verification Hook
+router.get('/me', protect, getMe);
+
+module.exports = router;

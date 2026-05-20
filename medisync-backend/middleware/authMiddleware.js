@@ -1,57 +1,59 @@
-const jwt = require('jsonwebtoken')
-const User = require('../models/User')
+const jwt = require('jsonwebtoken');
+const User = require('../models/User');
 
-// ── Protect route (must be logged in) ────────────
+// 1. Define the 'protect' function first
 const protect = async (req, res, next) => {
-  let token
+  let token;
 
   if (
     req.headers.authorization &&
     req.headers.authorization.startsWith('Bearer')
   ) {
     try {
-      token = req.headers.authorization.split(' ')[1]
-      const decoded = jwt.verify(token, process.env.JWT_SECRET)
-      req.user = await User.findById(decoded.id).select('-password')
-      next()
+      token = req.headers.authorization.split(' ')[1];
+      const decoded = jwt.verify(token, process.env.JWT_SECRET);
+      
+      const userId = decoded.id || decoded._id;
+      
+      if (!userId) {
+        return res.status(401).json({ success: false, message: 'Not authorized, invalid token' });
+      }
+
+      req.user = await User.findById(userId).select('-password');
+      
+      if (!req.user) {
+        return res.status(401).json({ success: false, message: 'User not found' });
+      }
+
+      next();
     } catch (error) {
-      return res.status(401).json({
-        success: false,
-        message: 'Not authorized, token failed',
-      })
+      return res.status(401).json({ success: false, message: 'Not authorized, token failed' });
     }
   }
 
   if (!token) {
-    return res.status(401).json({
-      success: false,
-      message: 'Not authorized, no token provided',
-    })
+    return res.status(401).json({ success: false, message: 'Not authorized, no token' });
   }
-}
+};
 
-// ── Doctor only route ─────────────────────────────
+// 2. Define role-based guards using the normalized logic
 const doctorOnly = (req, res, next) => {
-  if (req.user && req.user.role === 'doctor') {
-    next()
+  const userRole = req.user?.role?.toString().trim().toLowerCase();
+  if (req.user && userRole === 'doctor') {
+    next();
   } else {
-    res.status(403).json({
-      success: false,
-      message: 'Access denied. Doctors only.',
-    })
+    return res.status(403).json({ success: false, message: 'Access denied. Practitioner credentials required.' });
   }
-}
+};
 
-// ── Patient only route ────────────────────────────
 const patientOnly = (req, res, next) => {
-  if (req.user && req.user.role === 'patient') {
-    next()
+  const userRole = req.user?.role?.toString().trim().toLowerCase();
+  if (req.user && userRole === 'patient') {
+    next();
   } else {
-    res.status(403).json({
-      success: false,
-      message: 'Access denied. Patients only.',
-    })
+    return res.status(403).json({ success: false, message: 'Access denied. Patient credentials required.' });
   }
-}
+};
 
-module.exports = { protect, doctorOnly, patientOnly }
+// 3. Export everything AFTER definitions
+module.exports = { protect, patientOnly, doctorOnly };
